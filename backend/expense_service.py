@@ -1,12 +1,9 @@
 # Decimal: 금액 계산에서 소수점 오차를 줄이기 위한 자료형
 # ROUND_HALF_UP: 소수점 넷째 자리까지 반올림할 때 사용하는 방식
-from decimal import Decimal, ROUND_HALF_UP
-
-# isfinite: 숫자가 무한대(inf)나 NaN이 아닌 정상적인 숫자인지 확인
-from math import isfinite
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 # currency.py에서 결제일 기준 환율 변환 함수를 가져온다.
-# 이 함수는 원래 통화의 금액을 정산 통화 기준 금액으로 변환한다.
+# 이 함수는 원래 통화의 금액을 정산 통화 기준 금액(Decimal)으로 변환한다.
 from currency import getCurrencyfromTime
 
 # expense.py에서 지출과 정산을 관리하는 ExpenseBook 클래스를 가져온다.
@@ -16,7 +13,7 @@ from expense import ExpenseBook
 def register_expense(
     book: ExpenseBook,
     description: str,
-    original_amount: float,
+    original_amount: Decimal | float | int | str,
     expense_currency: str,
     paid_at: str,
     paid_by: str,
@@ -70,32 +67,40 @@ def register_expense(
     # 1. 입력된 지출 금액 검증
     # --------------------------------------------------
 
-    # 입력된 금액을 float 형태로 변환한다.
-    # 문자열 "100.5"처럼 입력된 경우에도 숫자로 처리할 수 있다.
-    try:
-        original_amount = float(original_amount)
+    # float 변환 시 발생할 수 있는 이진 부동소수점 오차를 피하기 위해
+    # 입력 금액을 곧바로 Decimal로 변환한다.
+    # 문자열 "100.5"처럼 입력된 경우에도 정확하게 숫자로 처리할 수 있다.
+    if isinstance(original_amount, bool):
+        raise ValueError("지출 금액은 숫자여야 합니다.")
 
-    except (TypeError, ValueError):
+    try:
+        if isinstance(original_amount, Decimal):
+            original_amount_dec = original_amount
+        elif isinstance(original_amount, (int, float)):
+            original_amount_dec = Decimal(str(original_amount))
+        elif isinstance(original_amount, str):
+            original_amount_dec = Decimal(original_amount.strip())
+        else:
+            raise ValueError("지출 금액은 숫자여야 합니다.")
+    except (InvalidOperation, ValueError):
         # 숫자로 변환할 수 없는 값이 들어오면 오류를 발생시킨다.
         raise ValueError("지출 금액은 숫자여야 합니다.")
 
-    # 금액이 무한대 또는 NaN인지 확인하고,
+    # 금액이 무한대(Inf) 또는 NaN인지 확인하고,
     # 0 이하의 금액이 입력되지 않았는지도 확인한다.
-    if not isfinite(original_amount) or original_amount <= 0:
+    if not original_amount_dec.is_finite() or original_amount_dec <= 0:
         raise ValueError("지출 금액은 0보다 커야 합니다.")
 
     # 통화 코드를 대문자로 통일한다.
     # 예: "usd" → "USD"
     # 앞뒤 공백도 제거한다.
-    expense_currency = expense_currency.strip().upper()
-
-    # 통화 코드가 비어 있는 경우 오류를 발생시킨다.
-    if not expense_currency:
+    if not isinstance(expense_currency, str) or not expense_currency.strip():
         raise ValueError("지출 통화를 입력해야 합니다.")
+    expense_currency = expense_currency.strip().upper()
 
     # 결제일이 입력되지 않은 경우에도 오류를 발생시킨다.
     # 결제일은 과거 환율을 조회할 때 필요하다.
-    if not paid_at or not paid_at.strip():
+    if not isinstance(paid_at, str) or not paid_at.strip():
         raise ValueError("결제일을 입력해야 합니다.")
 
     # --------------------------------------------------
@@ -114,14 +119,14 @@ def register_expense(
     #
     # 첫 번째 인자: 최종적으로 변환할 통화 (정산 통화)
     # 두 번째 인자: 실제 결제에 사용한 통화
-    # 세 번째 인자: 원래 지출 금액
+    # 세 번째 인자: 원래 지출 금액 (Decimal)
     # 네 번째 인자: 실제 결제 날짜
     #
     # 예: 100 USD를 2026-11-15 기준 KRW로 변환
     converted_amount = getCurrencyfromTime(
         settlement_currency,
         expense_currency,
-        original_amount,
+        original_amount_dec,
         paid_at,
     )
 
@@ -134,12 +139,20 @@ def register_expense(
     # 4. 환산 금액의 소수점 자리 정리
     # --------------------------------------------------
 
-    # Decimal을 사용해 금액 계산에서 발생할 수 있는
-    # 부동소수점 오차를 줄인다.
+    # currency.py에서 Decimal로 반환되지만, 테스트 목(mock) 등에서
+    # int/float가 반환되더라도 안전하게 Decimal로 변환해 처리한다.
     #
     # 정산 모듈은 금액을 소수점 넷째 자리까지 관리하므로
-    # 동일한 기준으로 금액을 정리한다.
-    converted_amount = Decimal(str(converted_amount)).quantize(
+    # 동일한 기준으로 반올림해 정리한다.
+    converted_decimal = (
+        converted_amount
+        if isinstance(converted_amount, Decimal)
+        else Decimal(str(converted_amount))
+    )
+    if not converted_decimal.is_finite() or converted_decimal <= 0:
+        raise ValueError("환산된 지출 금액이 올바르지 않습니다.")
+
+    converted_amount = converted_decimal.quantize(
         Decimal("0.0001"),
         rounding=ROUND_HALF_UP,
     )

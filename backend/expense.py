@@ -49,7 +49,8 @@ def _positive_decimal(value):
     """지출 원금 또는 환율을 양수 Decimal로 변환한다."""
     if type(value) not in (int, float, Decimal):
         raise ValueError('금액과 환율은 숫자여야 합니다.')
-    amount = Decimal(str(value))
+    # 이미 Decimal인 값은 문자열 왕복 없이 그대로 사용하고, int/float만 문자열을 거쳐 변환한다.
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
     if not amount.is_finite() or amount <= 0:
         raise ValueError('금액과 환율은 유한한 양수여야 합니다.')
     try:
@@ -65,7 +66,8 @@ def _minor_units(value):
     """유한한 금액을 검증하고 0.0001원 단위 정수로 변환한다."""
     if type(value) not in (int, float, Decimal):
         raise ValueError('amount must be numeric')
-    amount = Decimal(str(value))
+    # Decimal 입력을 부동소수점 변환 없이 바로 0.0001 단위 정수로 스케일링한다.
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
     if not amount.is_finite():
         raise ValueError('amount must be finite')
     numerator, denominator = amount.as_integer_ratio()
@@ -91,10 +93,14 @@ def _share_units(shares, participants):
 
 
 def _public_expense(expense):
-    """지출 내역을 복사하고 금액을 원 단위 float로 변환한다."""
+    """지출 내역을 복사하고 금액을 원 단위 Decimal로 변환한다."""
     result = deepcopy(expense)
-    result['amount'] /= _AMOUNT_SCALE
-    result['shares'] = {person: units / _AMOUNT_SCALE for person, units in result['shares'].items()}
+    # float 나눗셈 대신 Decimal 나눗셈을 사용해 반환 단계에서도 소수점 오차를 남기지 않는다.
+    result['amount'] = Decimal(result['amount']) / _AMOUNT_SCALE
+    result['shares'] = {
+        person: Decimal(units) / _AMOUNT_SCALE
+        for person, units in result['shares'].items()
+    }
     return result
 
 
@@ -158,8 +164,9 @@ def _settle_units(balances, *, strategy):
             result.append((debtor, creditor, amount))
             state[debtor] += amount
             state[creditor] -= amount
+    # 송금 금액도 float 대신 Decimal로 반환해 정밀도를 유지한다.
     return [
-        dict(from_person=people[i], to_person=people[j], amount=value / _AMOUNT_SCALE)
+        dict(from_person=people[i], to_person=people[j], amount=Decimal(value) / _AMOUNT_SCALE)
         for i, j, value in result
     ]
 
@@ -323,12 +330,13 @@ class ExpenseBook:
         return self._public_summary(self._summary_units())
 
     def _public_summary(self, report):
-        """정수 단위 집계를 원 단위 float로 변환한다."""
+        """정수 단위 집계를 원 단위 Decimal로 변환한다."""
+        # 집계 결과도 float 변환 없이 Decimal로 반환한다.
         return {
-            'total': report['total'] / _AMOUNT_SCALE,
+            'total': Decimal(report['total']) / _AMOUNT_SCALE,
             'settlement_currency': self.settlement_currency,
             'people': {
-                person: {key: value / _AMOUNT_SCALE for key, value in row.items()}
+                person: {key: Decimal(value) / _AMOUNT_SCALE for key, value in row.items()}
                 for person, row in report['people'].items()
             },
         }
@@ -397,7 +405,8 @@ def main():
             else:
                 print('Unknown command')
                 continue
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            # Decimal 반환값을 터미널 JSON으로 출력할 수 있도록 문자열 직렬화를 허용한다.
+            print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         except (ValueError, KeyError, TypeError, InvalidOperation) as error:
             print('Invalid input:', error)
 

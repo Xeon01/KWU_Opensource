@@ -1,3 +1,4 @@
+from decimal import Decimal
 import unittest
 from unittest.mock import patch
 
@@ -18,9 +19,9 @@ class TestExpenseService(unittest.TestCase):
     @patch("expense_service.getCurrencyfromTime")
     def test_register_expense_success(self, mock_currency):
 
-        # 실제 환율 API 대신 가상의 환산 결과를 사용한다.
+        # 실제 환율 API 대신 가상의 환산 결과(Decimal)를 사용한다.
         # 100 USD를 1300.1234 환율로 변환한 금액이라고 가정한다.
-        mock_currency.return_value = 130012.34
+        mock_currency.return_value = Decimal("130012.34")
 
         result = register_expense(
             book=self.book,
@@ -32,16 +33,21 @@ class TestExpenseService(unittest.TestCase):
             participants=["user1", "user2"],
         )
 
-        # 환율 함수가 올바른 인자로 호출되었는지 확인한다.
+        # 환율 함수가 Decimal 원금과 함께 올바른 인자로 호출되었는지 확인한다.
         mock_currency.assert_called_once_with(
             "KRW",
             "USD",
-            100.0,
+            Decimal("100"),
             "2026-11-15",
         )
 
-        # 지출 등록 결과가 반환되었는지 확인한다.
+        # 지출 등록 결과가 Decimal 금액으로 반환되었는지 확인한다.
         self.assertIsNotNone(result)
+        self.assertEqual(result["amount"], Decimal("130012.34"))
+        self.assertEqual(
+            result["shares"],
+            {"user1": Decimal("65006.17"), "user2": Decimal("65006.17")},
+        )
 
         # ExpenseBook에 지출이 하나 등록되었는지 확인한다.
         expenses = self.book.get_expenses()
