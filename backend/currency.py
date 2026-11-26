@@ -24,8 +24,8 @@ def getCurrency(base_currency,raw_currency,amount):
         return amount
     
     params = {
-    "base": "raw_currency",
-    "symbols": "base_currency",
+    "base": raw_currency,
+    "symbols": base_currency,
     }
     try:
         response = requests.get(url, params=params)
