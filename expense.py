@@ -1,16 +1,22 @@
-"""N-Trip 지출 관리 모듈. 여행마다 ExpenseBook을 하나씩 사용하며, 금액은 소수 넷째 자리까지 받고, 내부에서는 정산 통화의 0.0001 단위 정수로 계산한다.
-
-이 모듈은 데이터베이스, HTTP, 참가자 등록 방식에 의존하지 않는다.
-"""
+"""여행별 지출·환산·정산을 정산 통화의 소수 넷째 자리까지 처리한다."""
+from collections.abc import Mapping
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
-from datetime import date
+from datetime import datetime
 from math import isfinite
 
 
 _AMOUNT_SCALE = 10_000
 _AMOUNT_STEP = Decimal('0.0001')
+_MAX_AMOUNT_UNITS = 999_999_999_999_999  # DB의 DECIMAL(15,4) 범위
+
+
+def _valid_participant_id(value):
+    """DB의 양수 정수 ID와 기존 문자열 ID를 검증한다."""
+    return (type(value) is int and value > 0) or (
+        isinstance(value, str) and bool(value.strip())
+    )
 
 
 def _members(values):
@@ -18,8 +24,8 @@ def _members(values):
     if isinstance(values, (str, bytes)):
         raise ValueError('participants must be a sequence of participant IDs')
     result = tuple(values)
-    if not result or any(not isinstance(v, str) or not v.strip() for v in result):
-        raise ValueError('participant IDs must be nonempty strings')
+    if not result or any(not _valid_participant_id(v) for v in result):
+        raise ValueError('participant IDs must be positive integers or nonempty strings')
     if len(set(result)) != len(result):
         raise ValueError('duplicate participant IDs')
     return result
@@ -35,18 +41,8 @@ def _currency_code(value):
     return code
 
 
-def _payment_date(value):
-    """YYYY-MM-DD 형식의 날짜를 검증한다."""
-    if not isinstance(value, str):
-        raise ValueError('날짜는 YYYY-MM-DD 형식이어야 합니다.')
-    parsed = date.fromisoformat(value)
-    if parsed.isoformat() != value:
-        raise ValueError('날짜는 YYYY-MM-DD 형식이어야 합니다.')
-    return parsed
-
-
 def _positive_decimal(value):
-    """지출 원금 또는 환율을 양수 Decimal로 변환한다."""
+    """지출 원금 또는 환산액을 양수 Decimal로 변환한다."""
     if type(value) not in (int, float, Decimal):
         raise ValueError('금액과 환율은 숫자여야 합니다.')
     amount = Decimal(str(value))
@@ -62,7 +58,7 @@ def _positive_decimal(value):
 
 
 def _minor_units(value):
-    """유한한 금액을 검증하고 0.0001원 단위 정수로 변환한다."""
+    """유한한 금액을 검증하고 정산 통화의 0.0001 단위 정수로 변환한다."""
     if type(value) not in (int, float, Decimal):
         raise ValueError('amount must be numeric')
     amount = Decimal(str(value))
@@ -76,22 +72,28 @@ def _minor_units(value):
 
 
 def _money(value, *, zero=False):
-    """지출액 또는 부담액을 검증하고 0.0001원 단위 정수로 반환한다."""
+    """지출액 또는 부담액을 검증하고 정산 통화의 0.0001 단위 정수로 반환한다."""
     units = _minor_units(value)
     if units < (0 if zero else 1):
         raise ValueError('amount is below the allowed minimum')
+    if units > _MAX_AMOUNT_UNITS:
+        raise ValueError('금액이 DECIMAL(15,4) 저장 범위를 벗어났습니다.')
     return units
 
 
 def _share_units(shares, participants):
     """새 사용자 지정 부담액을 내부 정수 단위로 변환한다."""
+    if not isinstance(shares, Mapping):
+        raise ValueError('부담액은 참가자 ID와 금액으로 구성된 사전이어야 합니다.')
+    if any(not _valid_participant_id(person) for person in shares):
+        raise ValueError('부담액의 참가자 ID가 유효하지 않습니다.')
     if set(shares) != set(participants):
         raise ValueError('shares must match beneficiaries exactly')
     return {person: _money(shares[person], zero=True) for person in participants}
 
 
 def _public_expense(expense):
-    """지출 내역을 복사하고 금액을 원 단위 float로 변환한다."""
+    """지출 내역을 복사하고 금액을 정산 통화 단위 float로 변환한다."""
     result = deepcopy(expense)
     result['amount'] /= _AMOUNT_SCALE
     result['shares'] = {person: units / _AMOUNT_SCALE for person, units in result['shares'].items()}
@@ -109,11 +111,11 @@ def minimize_transfers(balances, *, strategy='exact'):
 
 
 def _settle_units(balances, *, strategy):
-    """0.0001원 단위 잔액으로 송금 계획을 계산하고 원 단위로 반환한다."""
+    """정산 통화의 0.0001 단위 잔액으로 송금 계획을 계산하고 정산 통화 단위로 반환한다."""
     if strategy not in ('exact', 'greedy'):
         raise ValueError('unknown settlement strategy')
     for person, amount in balances.items():
-        if not isinstance(person, str) or not person.strip() or type(amount) is not int:
+        if not _valid_participant_id(person) or type(amount) is not int:
             raise ValueError('invalid balance')
     if sum(balances.values()) != 0:
         raise ValueError('balances must sum to zero')
@@ -165,11 +167,7 @@ def _settle_units(balances, *, strategy):
 
 
 class ExpenseBook:
-    """여행별 지출을 메모리에 저장한다. 모임 모듈이 제공하는 고정된 참가자 ID를 사용한다.
-
-    반환한 딕셔너리는 원본과 분리된 복사본이다. 변경에 실패하면 기존 상태를 유지한다.
-    여러 요청에서 동시에 공유하는 운영용 저장소로 사용하기에는 적합하지 않다.
-    """
+    """한 여행의 지출을 메모리에 저장하며, 조회 결과는 복사본으로 반환한다."""
 
     def __init__(self, participants, *, settlement_currency='KRW'):
         """참가자 목록과 비어 있는 여행 지출 장부를 초기화한다."""
@@ -198,7 +196,12 @@ class ExpenseBook:
         """내부 정수 단위로 지출 내역을 구성하고 부담액 합계를 검증한다."""
         if not isinstance(description, str) or not description.strip():
             raise ValueError('description is required')
+        description = description.strip()
+        if len(description) > 50:
+            raise ValueError('지출 내용은 50자 이내로 입력해 주세요.')
         members = participants
+        if not _valid_participant_id(paid_by):
+            raise ValueError('결제자 ID가 유효하지 않습니다.')
         if paid_by not in self._participants or not set(members) <= set(self._participants):
             raise ValueError('payer and beneficiaries must belong to this trip')
         if shares is None:
@@ -211,7 +214,7 @@ class ExpenseBook:
             if sum(allocation.values()) != amount:
                 raise ValueError('shares must sum to amount')
         return dict(
-            description=description.strip(),
+            description=description,
             amount=amount,
             paid_by=paid_by,
             participants=list(members),
@@ -219,9 +222,25 @@ class ExpenseBook:
             allocation='equal' if shares is None else 'custom',
         )
 
-    def add_expense(self, description, amount, paid_by, participants, *, shares=None):
-        """지출을 등록하고 새 ID가 포함된 내역을 반환한다."""
+    def add_expense(
+        self, description, amount, paid_by, participants, *,
+        shares=None, expense_currency=None, paid_at=None,
+    ):
+        """통화를 지정하면 amount를 원본 금액으로 받아 결제일 환율로 등록한다.
+
+        shares는 정산 통화 기준 금액이다.
+        expense_service에서 이미 환산한 금액은 통화·결제일을 생략해 전달한다.
+        """
+        participants = _members(participants)
+        conversion = {}
+        if expense_currency is not None:
+            self._validated(description, amount, paid_by, participants)
+            conversion = self._convert_expense(amount, expense_currency, paid_at)
+            amount = conversion.pop('amount')
+        elif paid_at is not None:
+            raise ValueError('결제일과 함께 지출 통화를 지정해 주세요.')
         expense = self._validated(description, amount, paid_by, participants, shares)
+        expense.update(conversion)
         return self._register_expense(expense)
 
     def _register_expense(self, expense):
@@ -233,44 +252,39 @@ class ExpenseBook:
         self._next_id += 1
         return result
 
-    def add_currency_expense(
-        self, description, original_amount, expense_currency, paid_at,
-        paid_by, participants, *, rate_info=None, shares=None,
-    ):
-        """결제일 기준 환율로 환산한 지출과 환율 정보를 함께 저장한다."""
-        conversion = self._convert_expense(original_amount, expense_currency, paid_at, rate_info)
-        amount = conversion['original_amount'] * conversion['exchange_rate']
-        amount = amount.quantize(_AMOUNT_STEP, rounding=ROUND_HALF_UP)
-        expense = self._validated(description, amount, paid_by, participants, shares)
-        conversion['original_amount'] = float(conversion['original_amount'])
-        conversion['exchange_rate'] = float(conversion['exchange_rate'])
-        expense.update(conversion)
-        return self._register_expense(expense)
-
-    def _convert_expense(self, original_amount, expense_currency, paid_at, rate_info):
-        """환율 응답의 통화 방향과 기준일을 검증한다."""
+    def _convert_expense(self, original_amount, expense_currency, paid_at):
+        """currency 모듈에서 결제일 기준 환산액을 받아 소수 넷째 자리로 정리한다."""
+        currency = _currency_code(expense_currency)
+        if not isinstance(paid_at, str):
+            raise ValueError('결제일을 ISO 날짜 또는 날짜·시간 문자열로 입력해 주세요.')
+        payment = datetime.fromisoformat(paid_at)
+        if payment.tzinfo is not None:
+            raise ValueError('결제 장소의 현지 날짜·시간을 입력해 주세요.')
         original = _positive_decimal(original_amount)
-        base = _currency_code(expense_currency)
-        payment_date = _payment_date(paid_at)
-        if base == self.settlement_currency:
-            rate = Decimal(1)
-            rate_date = payment_date
+        if currency == self.settlement_currency:
+            converted = original
         else:
-            if not isinstance(rate_info, dict):
-                raise ValueError('결제일 기준 환율 응답이 필요합니다.')
-            if rate_info.get('base') != base or rate_info.get('quote') != self.settlement_currency:
-                raise ValueError('환율 응답의 통화 방향이 지출 및 정산 통화와 다릅니다.')
-            rate_date = _payment_date(rate_info.get('date'))
-            if rate_date > payment_date:
-                raise ValueError('환율 기준일은 결제일보다 늦을 수 없습니다.')
-            rate = _positive_decimal(rate_info.get('rate'))
+            from currency import getCurrencyfromTime
+
+            converted = getCurrencyfromTime(
+                self.settlement_currency,
+                currency,
+                float(original),
+                payment.date().isoformat(),
+            )
+            if converted is None:
+                raise ValueError('결제일 기준 환율 정보를 가져오지 못했습니다.')
+            converted = _positive_decimal(converted)
+        try:
+            converted = converted.quantize(_AMOUNT_STEP, rounding=ROUND_HALF_UP)
+        except InvalidOperation as error:
+            raise ValueError('환산 금액이 허용 범위를 벗어났습니다.') from error
         return dict(
-            original_amount=original,
-            expense_currency=base,
+            amount=converted,
+            original_amount=float(original),
+            expense_currency=currency,
             settlement_currency=self.settlement_currency,
-            paid_at=payment_date.isoformat(),
-            exchange_rate=rate,
-            rate_date=rate_date.isoformat(),
+            paid_at=payment.isoformat(sep=' '),
         )
 
     def get_expense(self, expense_id):
@@ -284,30 +298,49 @@ class ExpenseBook:
         return [_public_expense(expense) for expense in self._expenses.values()]
 
     def update_expense(self, expense_id, **changes):
-        """변경할 항목을 반영하고 검증을 통과한 지출을 저장한다."""
+        """지출을 수정한다. 환산 지출의 amount는 원본 통화 금액이다.
+
+        금액·통화·결제일을 바꿀 때만 다시 환산한다.
+        사용자 지정 부담액도 바뀌면 shares를 전달하고, 균등 분배는 None을 지정한다.
+        """
         if type(expense_id) is not int or expense_id not in self._expenses:
             raise KeyError(expense_id)
         old = self._expenses[expense_id]
-        allowed = {'description', 'amount', 'paid_by', 'participants', 'shares'}
+        allowed = {
+            'description', 'amount', 'paid_by', 'participants', 'shares',
+            'expense_currency', 'paid_at',
+        }
         if not changes.keys() <= allowed:
             raise ValueError('unknown expense field')
-        if 'exchange_rate' in old and 'amount' in changes:
-            raise ValueError('환산 지출의 금액을 바꾸려면 결제일 기준으로 다시 환산해야 합니다.')
+        description = changes.get('description', old['description'])
+        paid_by = changes.get('paid_by', old['paid_by'])
         participants = _members(changes.get('participants', old['participants']))
-        amount = _money(changes['amount']) if 'amount' in changes else old['amount']
         shares = old['shares'] if old['allocation'] == 'custom' else None
         if 'shares' in changes:
             new_shares = changes['shares']
             shares = None if new_shares is None else _share_units(new_shares, participants)
-        validated = self._build_expense(
-            changes.get('description', old['description']),
-            amount,
-            changes.get('paid_by', old['paid_by']),
-            participants,
-            shares,
-        )
-        # 검증된 지출 항목만 덮어쓰고 ID와 환율 기록은 유지한다.
-        updated = old | validated
+
+        amount = old['amount']
+        conversion = {}
+        currency_changes = changes.keys() & {'amount', 'expense_currency', 'paid_at'}
+        if currency_changes:
+            if 'expense_currency' in changes or 'original_amount' in old:
+                original = changes.get(
+                    'amount', old.get('original_amount', Decimal(amount) / _AMOUNT_SCALE)
+                )
+                self._validated(description, original, paid_by, participants)
+                conversion = self._convert_expense(
+                    original,
+                    changes.get('expense_currency', old.get('expense_currency')),
+                    changes.get('paid_at', old.get('paid_at')),
+                )
+                amount = _money(conversion.pop('amount'))
+            else:
+                if 'paid_at' in changes:
+                    raise ValueError('결제일과 함께 지출 통화를 지정해 주세요.')
+                amount = _money(changes['amount'])
+        validated = self._build_expense(description, amount, paid_by, participants, shares)
+        updated = old | validated | conversion
         result = _public_expense(updated)
         self._expenses[expense_id] = updated
         return result
@@ -323,7 +356,7 @@ class ExpenseBook:
         return self._public_summary(self._summary_units())
 
     def _public_summary(self, report):
-        """정수 단위 집계를 원 단위 float로 변환한다."""
+        """정수 단위 집계를 정산 통화 단위 float로 변환한다."""
         return {
             'total': report['total'] / _AMOUNT_SCALE,
             'settlement_currency': self.settlement_currency,
@@ -334,7 +367,7 @@ class ExpenseBook:
         }
 
     def _summary_units(self):
-        """0.0001원 단위 정수로 결제액, 부담액, 잔액을 집계한다."""
+        """정산 통화의 0.0001 단위 정수로 결제액, 부담액, 잔액을 집계한다."""
         people = {p: dict(paid=0, owed=0, balance=0) for p in self.participants}
         for expense in self._expenses.values():
             people[expense['paid_by']]['paid'] += expense['amount']
@@ -375,10 +408,17 @@ def _read_expense_fields():
 def main():
     """터미널에서 실행하는 예제다. 서비스에서는 모임 모듈이 참가자 ID를 제공한다."""
     import json
-    book = ExpenseBook(_read_participants('Participant IDs (comma separated): '))
     while True:
-        command = input('add / list / update / delete / settle / quit: ').strip()
         try:
+            book = ExpenseBook(_read_participants('Participant IDs (comma separated): '))
+            break
+        except (ValueError, TypeError) as error:
+            print('Invalid input:', error)
+        except (EOFError, KeyboardInterrupt):
+            return
+    while True:
+        try:
+            command = input('add / list / update / delete / settle / quit: ').strip()
             if command == 'quit':
                 break
             if command in ('add', 'update'):
@@ -400,6 +440,8 @@ def main():
             print(json.dumps(result, ensure_ascii=False, indent=2))
         except (ValueError, KeyError, TypeError, InvalidOperation) as error:
             print('Invalid input:', error)
+        except (EOFError, KeyboardInterrupt):
+            return
 
 
 if __name__ == '__main__':
