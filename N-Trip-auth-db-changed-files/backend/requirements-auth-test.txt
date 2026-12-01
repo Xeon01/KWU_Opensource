@@ -1,0 +1,2 @@
+# Test-only HTTP client used by FastAPI TestClient; install with app requirements.
+httpx==0.28.1
