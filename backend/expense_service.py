@@ -4,10 +4,14 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 # currency.py에서 결제일 기준 환율 변환 함수를 가져온다.
 # 이 함수는 원래 통화의 금액을 정산 통화 기준 금액(Decimal)으로 변환한다.
-from currency import getCurrencyfromTime
+from currency import getCurrencyfromTime, parse_payment_datetime
 
 # expense.py에서 지출과 정산을 관리하는 ExpenseBook 클래스를 가져온다.
 from expense import ExpenseBook
+
+
+class CurrencyServiceError(ValueError):
+    """외부 환율 API 조회 실패를 나타낸다."""
 
 
 def register_expense(
@@ -97,11 +101,11 @@ def register_expense(
     if not isinstance(expense_currency, str) or not expense_currency.strip():
         raise ValueError("지출 통화를 입력해야 합니다.")
     expense_currency = expense_currency.strip().upper()
+    if len(expense_currency) != 3 or not expense_currency.isascii() or not expense_currency.isalpha():
+        raise ValueError("지출 통화 코드는 영문 3자리여야 합니다.")
 
-    # 결제일이 입력되지 않은 경우에도 오류를 발생시킨다.
-    # 결제일은 과거 환율을 조회할 때 필요하다.
-    if not isinstance(paid_at, str) or not paid_at.strip():
-        raise ValueError("결제일을 입력해야 합니다.")
+    # 결제일이 비어 있거나 잘못된 형식이면 환율 조회 전에 즉시 오류를 발생시킨다.
+    parse_payment_datetime(paid_at)
 
     # --------------------------------------------------
     # 2. 정산 통화 확인
@@ -131,9 +135,9 @@ def register_expense(
     )
 
     # 환율 API 요청 실패 등으로 환산 결과가 없으면
-    # 지출을 등록하지 않고 오류를 발생시킨다.
+    # 지출을 등록하지 않고 외부 서비스 오류(ValueError 하위 타입)를 발생시킨다.
     if converted_amount is None:
-        raise ValueError("환율 정보를 가져오지 못했습니다.")
+        raise CurrencyServiceError("환율 정보를 가져오지 못했습니다.")
 
     # --------------------------------------------------
     # 4. 환산 금액의 소수점 자리 정리

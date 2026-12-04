@@ -34,6 +34,16 @@ def _to_decimal(value: Decimal | float | int | str) -> Decimal:
     return amount
 
 
+def _validate_currency_code(code: str) -> str:
+    '''세 글자 영문 통화 코드를 검증하고 대문자로 반환한다.'''
+    if not isinstance(code, str):
+        raise ValueError("통화 코드는 문자열이어야 합니다.")
+    cleaned = code.strip().upper()
+    if len(cleaned) != 3 or not cleaned.isascii() or not cleaned.isalpha():
+        raise ValueError("통화 코드는 영문 3자리여야 합니다.")
+    return cleaned
+
+
 def getCurrency(
     base_currency: str,
     raw_currency: str,
@@ -47,8 +57,8 @@ def getCurrency(
     url = "https://api.frankfurter.dev/v1/latest"
 
     amount_dec = _to_decimal(amount)
-    base_currency = base_currency.strip().upper()
-    raw_currency = raw_currency.strip().upper()
+    base_currency = _validate_currency_code(base_currency)
+    raw_currency = _validate_currency_code(raw_currency)
 
     # 기준 통화와 결제 통화가 같으면 외부 API 호출 없이 Decimal 금액 그대로 반환
     if base_currency == raw_currency:
@@ -75,9 +85,9 @@ def getCurrency(
         return None
 
 
-def _format_date(time_str: str) -> str:
+def parse_payment_datetime(time_str: str) -> datetime:
     '''
-    다양한 날짜/시간 문자열에서 YYYY-MM-DD 형식을 추출
+    다양한 날짜/시간 문자열을 naive datetime으로 검증·변환한다.
     '''
     if not isinstance(time_str, str) or not time_str.strip():
         raise ValueError("결제일 문자열이 비어 있습니다.")
@@ -85,18 +95,30 @@ def _format_date(time_str: str) -> str:
     cleaned = time_str.strip()
     # ISO-8601 형식(예: 2026-11-26, 2026-11-26T13:50:00) 우선 지원
     try:
-        return datetime.fromisoformat(cleaned).date().isoformat()
+        parsed = datetime.fromisoformat(cleaned)
     except ValueError:
-        pass
+        parsed = None
+
+    if parsed is not None:
+        if parsed.tzinfo is not None:
+            raise ValueError("결제일시에 시간대(timezone)를 포함할 수 없습니다.")
+        return parsed
 
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d"):
         try:
-            return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
 
     # 잘못된 날짜 문자열이 API URL 경로에 그대로 들어가지 않도록 예외를 발생시킨다.
     raise ValueError(f"지원하지 않는 날짜 형식입니다: {time_str}")
+
+
+def _format_date(time_str: str) -> str:
+    '''
+    다양한 날짜/시간 문자열에서 YYYY-MM-DD 형식을 추출
+    '''
+    return parse_payment_datetime(time_str).date().isoformat()
 
 
 def getCurrencyfromTime(
@@ -111,15 +133,15 @@ def getCurrencyfromTime(
     중앙유럽 표준시(CET/CEST, 독일 프랑크푸르트 시간) 기준
     '''
     amount_dec = _to_decimal(amount)
-    base_currency = base_currency.strip().upper()
-    raw_currency = raw_currency.strip().upper()
+    base_currency = _validate_currency_code(base_currency)
+    raw_currency = _validate_currency_code(raw_currency)
+    date_str = _format_date(time)
 
-    # 동일 통화는 환산이 불필요하므로 날짜 파싱/외부 API 호출 없이 즉시 반환한다.
+    # 동일 통화는 환산이 불필요하므로 외부 API 호출 없이 즉시 반환한다.
     if base_currency == raw_currency:
         return amount_dec
 
     try:
-        date_str = _format_date(time)
         url = f"https://api.frankfurter.dev/v1/{date_str}"
         params = {
             "base": raw_currency,

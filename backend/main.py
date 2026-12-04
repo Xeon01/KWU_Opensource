@@ -1,4 +1,4 @@
-from datetime import datetime, date
+from datetime import datetime
 from decimal import Decimal
 import secrets
 
@@ -6,9 +6,10 @@ from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from currency import parse_payment_datetime
 from database import get_db_connection
 from expense import ExpenseBook
-from expense_service import register_expense
+from expense_service import CurrencyServiceError, register_expense
 from currency_routes import router as currency_router
 from auth_routes import router as auth_router, frontend_origins, require_demo_access
 
@@ -39,6 +40,13 @@ DEMO_TRIPS = {
 }
 
 
+_MAX_DB_DECIMAL = Decimal("99999999999.9999")
+
+
+def _to_decimal(value) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
 class ExpenseBookRequest(BaseModel):
     participants: list[str]
     settlement_currency: str = "KRW"
@@ -46,7 +54,7 @@ class ExpenseBookRequest(BaseModel):
 
 class ExpenseRequest(BaseModel):
     description: str = Field(min_length=1, max_length=50)
-    original_amount: float = Field(gt=0)
+    original_amount: Decimal = Field(gt=0, max_digits=15, decimal_places=4, allow_inf_nan=False)
     expense_currency: str = Field(min_length=3, max_length=3)
     paid_at: str
     paid_by: str
@@ -186,6 +194,7 @@ def create_expense(trip_id: str, request: ExpenseRequest):
     # 기존 환율 모듈과 ExpenseBook의 검증·분담 계산을 그대로 재사용한다.
     book = ExpenseBook(context["participants"], settlement_currency=context["settlement_currency"])
     try:
+        payment_datetime = parse_payment_datetime(request.paid_at)
         result = register_expense(
             book=book,
             description=request.description,
@@ -195,11 +204,14 @@ def create_expense(trip_id: str, request: ExpenseRequest):
             paid_by=request.paid_by,
             participants=request.participants,
         )
-        payment_datetime = datetime.fromisoformat(request.paid_at)
-        if isinstance(payment_datetime, date) and not isinstance(payment_datetime, datetime):
-            payment_datetime = datetime.combine(payment_datetime, datetime.min.time())
+    except CurrencyServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    converted_amount = _to_decimal(result["amount"])
+    if converted_amount > _MAX_DB_DECIMAL or any(_to_decimal(v) > _MAX_DB_DECIMAL for v in result["shares"].values()):
+        raise HTTPException(status_code=400, detail="환산된 지출 금액이 저장 가능한 최대 범위를 초과했습니다.")
 
     connection = _connection_or_503()
     cursor = connection.cursor(dictionary=True)
@@ -215,8 +227,8 @@ def create_expense(trip_id: str, request: ExpenseRequest):
                VALUES (%s, %s, %s, %s, %s, %s, %s)""",
             (
                 context["trip_id"], request.description.strip(), user_ids[request.paid_by],
-                Decimal(str(request.original_amount)), request.expense_currency.upper(),
-                Decimal(str(result["amount"])), payment_datetime,
+                request.original_amount, request.expense_currency.strip().upper(),
+                converted_amount, payment_datetime,
             ),
         )
         expense_id = cursor.lastrowid
@@ -226,7 +238,7 @@ def create_expense(trip_id: str, request: ExpenseRequest):
                 """INSERT INTO expense_participants
                    (expense_id, trip_id, user_id, share_amount)
                    VALUES (%s, %s, %s, %s)""",
-                (expense_id, context["trip_id"], user_ids[participant_name], Decimal(str(share_amount))),
+                (expense_id, context["trip_id"], user_ids[participant_name], _to_decimal(share_amount)),
             )
         connection.commit()
         result["id"] = expense_id
@@ -279,11 +291,11 @@ def get_expenses(trip_id: str):
                 "description": row["expense_category"],
                 "paid_by": row["paid_by"],
                 "participants": participants,
-                "shares": {item["user_name"]: float(item["share_amount"]) for item in shares_rows},
-                "original_amount": float(row["original_amount"]),
+                "shares": {item["user_name"]: _to_decimal(item["share_amount"]) for item in shares_rows},
+                "original_amount": _to_decimal(row["original_amount"]),
                 "expense_currency": row["expense_currency"],
-                "amount": float(row["amount"]),
-                "paid_at": row["paid_at"].isoformat(sep=" "),
+                "amount": _to_decimal(row["amount"]),
+                "paid_at": row["paid_at"].isoformat(sep=" ") if isinstance(row["paid_at"], datetime) else str(row["paid_at"]),
             })
         return {"trip_id": trip_id, "database_trip_id": context["trip_id"], "expenses": expenses}
     finally:
