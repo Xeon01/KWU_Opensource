@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, Link } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate, Link } from 'react-router-dom';
 import {
   LayoutDashboard, MapPin, CalendarDays, Receipt, ArrowLeftRight,
   ChartNoAxesColumn, Plus, Menu, X, ChevronRight, Compass, LogIn,
@@ -8,6 +8,7 @@ import {
 import Brand from './Brand.jsx';
 import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
 import { useDemo } from '../../contexts/DemoContext.jsx';
+import { useAuth } from '../../contexts/AuthContext.jsx';
 
 const navigation = [
   { title: '대시보드', icon: LayoutDashboard, href: PATHS.dashboard, end: true },
@@ -33,6 +34,21 @@ function NavigationLink({ title, icon: Icon, href, end, onNavigate }) {
 
 export default function AppLayout() {
   const { demoName, exitDemo } = useDemo();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [logoutError, setLogoutError] = useState('');
+  const [loggingOut, setLoggingOut] = useState(false);
+  async function leave() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError('');
+    try {
+      if (user) await logout();
+      exitDemo();
+      navigate(PATHS.login, { replace: true });
+    } catch (err) { setLogoutError(err.message || '로그아웃에 실패했습니다.'); }
+    finally { setLoggingOut(false); }
+  }
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
@@ -66,12 +82,12 @@ export default function AppLayout() {
           </div>
         </div>
         <div className="sidebar__bottom">
-          <div className="sidebar__help"><CircleHelp size={17} /> <span>프론트엔드 데모 화면</span></div>
+          <div className="sidebar__help"><CircleHelp size={17} /> <span>여행 데이터는 아직 데모입니다</span></div>
           <div className="sidebar__profile">
             <span className="profile-avatar"><UserRound size={19} /></span>
-            <span className="sidebar__profile-copy"><strong>{demoName || '방문자'}</strong><small>{demoName ? '데모 체험 중' : '로그인 전'}</small></span>
-            {demoName ? (
-              <button type="button" className="profile-action" onClick={exitDemo} title="데모 종료" aria-label="데모 종료"><X size={18} /></button>
+            <span className="sidebar__profile-copy"><strong>{user?.user_name || demoName || '방문자'}</strong><small>{user ? '계정 로그인 중' : demoName ? '데모 체험 중' : '로그인 전'}</small></span>
+            {user || demoName ? (
+              <button type="button" className="profile-action" onClick={leave} disabled={loggingOut} title={user ? '로그아웃' : '데모 종료'} aria-label={user ? '로그아웃' : '데모 종료'}><X size={18} /></button>
             ) : (
               <Link className="profile-action" to={PATHS.login} title="로그인 화면" aria-label="로그인 화면"><LogIn size={18} /></Link>
             )}
@@ -85,12 +101,12 @@ export default function AppLayout() {
             <span className="topbar__crumb">내 워크스페이스</span><ChevronRight size={15} className="topbar__chevron" aria-hidden="true" /><span className="topbar__current">N-Trip</span>
           </div>
           <div className="topbar__right">
-            <span className="topbar__demo"><span /> DEMO MODE</span>
-            {!demoName && <Link to={PATHS.login} className="topbar__login">로그인 <ArrowUpRight size={15} /></Link>}
-            <span className="topbar__avatar" aria-label="게스트 사용자"><UserRound size={20} /></span>
+            <span className="topbar__demo"><span /> {user ? 'ACCOUNT · DEMO TRIPS' : 'DEMO MODE'}</span>
+            {!user && !demoName && <Link to={PATHS.login} className="topbar__login">로그인 <ArrowUpRight size={15} /></Link>}
+            <span className="topbar__avatar" aria-label={user ? user.user_name : '게스트 사용자'}><UserRound size={20} /></span>
           </div>
         </header>
-        <main className="app-content" id="main-content"><Outlet /></main>
+        <main className="app-content" id="main-content">{logoutError && <p role="alert">{logoutError}</p>}<Outlet /></main>
         <footer className="app-footer"><span>© 2026 N-Trip</span><span>KWU Opensource · 프론트엔드 시연용</span></footer>
       </div>
       <nav className="mobile-tabs" aria-label="모바일 주요 메뉴">

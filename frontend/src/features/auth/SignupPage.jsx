@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useState, useRef } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, LockKeyhole, Mail, UserRound, Sparkles } from 'lucide-react';
 import Button from '../../components/ui/Button.jsx';
 import Input from '../../components/ui/Input.jsx';
@@ -13,18 +13,23 @@ export default function SignupPage() {
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const submitting = useRef(false);
+  const navigate = useNavigate();
   const update = (key) => (e) => { setForm((previous) => ({ ...previous, [key]: e.target.value })); setError(''); };
 
   async function onSubmit(e) {
     e.preventDefault();
+    if (submitting.current) return;
     const issue = validateSignup(form);
     if (issue) { setError(issue); return; }
+    submitting.current = true;
     setPending(true);
     try {
       await signUp({ name: form.name.trim(), email: form.email.trim(), password: form.password });
+      navigate(PATHS.login, { replace: true, state: { registered: true } });
     } catch (err) {
       setError(err instanceof Error ? err.message : '회원가입 요청에 실패했습니다.');
-    } finally { setPending(false); }
+    } finally { submitting.current = false; setPending(false); }
   }
 
   return (
@@ -42,7 +47,7 @@ export default function SignupPage() {
         <Button type="submit" className="auth-form__submit" disabled={pending}>회원가입 <ArrowRight size={18} /></Button>
       </form>
       <p className="auth-form__switch">이미 계정이 있으신가요? <Link to={PATHS.login}>로그인</Link></p>
-      <div className="auth-notice"><strong>안내 · 프론트엔드 시연 버전</strong><br />서버 회원가입 API가 연결되지 않아 실제 계정을 생성하지 않습니다.</div>
+      <div className="auth-notice"><strong>안내</strong><br />가입 후 로그인 화면에서 등록한 계정으로 로그인해 주세요.</div>
     </div>
   );
 }

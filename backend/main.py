@@ -2,13 +2,15 @@ from datetime import datetime, date
 from decimal import Decimal
 import secrets
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from database import get_db_connection
 from expense import ExpenseBook
 from expense_service import register_expense
+from currency_routes import router as currency_router
+from auth_routes import router as auth_router, frontend_origins, require_demo_access
 
 app = FastAPI(
     title="N-Trip API",
@@ -18,11 +20,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=frontend_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(currency_router)
+app.include_router(auth_router)
 
 # 프론트엔드의 demo-jeju 문자열을 실제 MySQL 여행 레코드로 연결한다.
 DEMO_TRIPS = {
@@ -56,44 +61,57 @@ def _connection_or_503():
 
 
 def _ensure_demo_trip(alias: str):
-    """demo-jeju용 테스트 계정·여행·참가자를 멱등적으로 준비한다."""
+    """Seed explicitly identified demo rows only; never adopt a real/legacy user by name."""
     config = DEMO_TRIPS.get(alias)
     if config is None:
         raise HTTPException(status_code=404, detail="지원하지 않는 데모 여행 ID입니다.")
 
     connection = _connection_or_503()
-    cursor = connection.cursor(dictionary=True)
+    cursor = None
     try:
+        cursor = connection.cursor(dictionary=True)
         user_ids = {}
         for username in config["participants"]:
-            cursor.execute("SELECT user_id FROM users WHERE user_name = %s ORDER BY user_id LIMIT 1", (username,))
+            key = f"{alias}:{username}"
+            # A unique demo_key serializes concurrent creation without name collisions.
+            cursor.execute(
+                "INSERT INTO users (user_password, user_name, demo_key) VALUES (%s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE user_id = user_id",
+                (secrets.token_urlsafe(32), username, key),
+            )
+            cursor.execute(
+                "SELECT user_id, user_name, user_email FROM users WHERE demo_key = %s FOR UPDATE",
+                (key,),
+            )
             row = cursor.fetchone()
-            if row:
-                user_ids[username] = row["user_id"]
-            else:
-                # 이 값은 로그인용 비밀번호가 아닌 데모 계정의 임의 placeholder다.
-                cursor.execute(
-                    "INSERT INTO users (user_password, user_name) VALUES (%s, %s)",
-                    (secrets.token_urlsafe(32), username),
-                )
-                user_ids[username] = cursor.lastrowid
+            if not row or row["user_email"] is not None or row["user_name"] != username:
+                raise HTTPException(409, "데모 사용자 정보가 충돌합니다.")
+            user_ids[username] = row["user_id"]
 
-        cursor.execute("SELECT trip_id FROM trips WHERE trip_name = %s ORDER BY trip_id LIMIT 1", (config["name"],))
+        owner_id = user_ids[config["participants"][0]]
+        cursor.execute(
+            "INSERT INTO trips (trip_name, trip_user_id, settlement_currency, demo_key) "
+            "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE trip_id = trip_id",
+            (config["name"], owner_id, config["settlement_currency"], alias),
+        )
+        cursor.execute(
+            "SELECT trip_id, trip_user_id, settlement_currency FROM trips WHERE demo_key = %s FOR UPDATE",
+            (alias,),
+        )
         trip = cursor.fetchone()
-        if trip:
-            trip_id = trip["trip_id"]
-        else:
-            cursor.execute(
-                "INSERT INTO trips (trip_name, trip_user_id, settlement_currency) VALUES (%s, %s, %s)",
-                (config["name"], user_ids[config["participants"][0]], config["settlement_currency"]),
-            )
-            trip_id = cursor.lastrowid
-
-        for username, user_id in user_ids.items():
-            cursor.execute(
-                "INSERT IGNORE INTO trip_participants (trip_id, user_id) VALUES (%s, %s)",
-                (trip_id, user_id),
-            )
+        if not trip or trip["trip_user_id"] != owner_id or trip["settlement_currency"] != config["settlement_currency"]:
+            raise HTTPException(409, "데모 여행 정보가 충돌합니다.")
+        trip_id = trip["trip_id"]
+        cursor.execute("SELECT user_id FROM trip_participants WHERE trip_id = %s FOR UPDATE", (trip_id,))
+        existing_ids = {row["user_id"] for row in cursor.fetchall()}
+        if not existing_ids <= set(user_ids.values()):
+            raise HTTPException(409, "데모 여행에 다른 계정이 포함되어 있습니다.")
+        for user_id in user_ids.values():
+            if user_id not in existing_ids:
+                cursor.execute(
+                    "INSERT INTO trip_participants (trip_id, user_id) VALUES (%s, %s)",
+                    (trip_id, user_id),
+                )
         connection.commit()
         return {
             "trip_id": trip_id,
@@ -101,46 +119,28 @@ def _ensure_demo_trip(alias: str):
             "user_ids": user_ids,
             "settlement_currency": config["settlement_currency"],
         }
-    except Exception:
+    except HTTPException:
         connection.rollback()
         raise
+    except Exception as exc:
+        connection.rollback()
+        raise HTTPException(503, "데모 여행을 준비하지 못했습니다. DB 마이그레이션을 확인해 주세요.") from exc
     finally:
-        cursor.close()
+        if cursor is not None:
+            cursor.close()
         connection.close()
 
 
 def _get_trip_context(alias: str):
-    seeded = _ensure_demo_trip(alias)
-    connection = _connection_or_503()
-    cursor = connection.cursor(dictionary=True)
-    try:
-        cursor.execute("SELECT settlement_currency FROM trips WHERE trip_id = %s", (seeded["trip_id"],))
-        trip = cursor.fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="여행 정보를 찾을 수 없습니다.")
-        return seeded | {"settlement_currency": trip["settlement_currency"]}
-    finally:
-        cursor.close()
-        connection.close()
+    return _ensure_demo_trip(alias)
 
 
-def _resolve_user_ids(cursor, trip_id: int, names: list[str]):
+def _resolve_user_ids(context, names: list[str]):
     if not names or len(set(names)) != len(names):
         raise ValueError("분담 참가자는 한 명 이상이어야 하며 중복될 수 없습니다.")
-    resolved = {}
-    for name in names:
-        cursor.execute(
-            """SELECT u.user_id FROM users u
-               JOIN trip_participants tp ON tp.user_id = u.user_id
-               WHERE tp.trip_id = %s AND u.user_name = %s
-               ORDER BY u.user_id LIMIT 1""",
-            (trip_id, name),
-        )
-        row = cursor.fetchone()
-        if not row:
-            raise ValueError(f"'{name}'은(는) 해당 여행의 참가자가 아닙니다.")
-        resolved[name] = row["user_id"]
-    return resolved
+    if not set(names) <= set(context["user_ids"]):
+        raise ValueError("해당 데모 여행의 참가자가 아닙니다.")
+    return {name: context["user_ids"][name] for name in names}
 
 
 @app.get("/")
@@ -161,7 +161,7 @@ def health_check():
         connection.close()
 
 
-@app.post("/api/trips/{trip_id}/expense-book")
+@app.post("/api/trips/{trip_id}/expense-book", dependencies=[Depends(require_demo_access)])
 def create_expense_book(trip_id: str, request: ExpenseBookRequest):
     seeded = _get_trip_context(trip_id)
     if set(request.participants) != set(seeded["participants"]):
@@ -177,7 +177,7 @@ def create_expense_book(trip_id: str, request: ExpenseBookRequest):
     }
 
 
-@app.post("/api/trips/{trip_id}/expenses")
+@app.post("/api/trips/{trip_id}/expenses", dependencies=[Depends(require_demo_access)])
 def create_expense(trip_id: str, request: ExpenseRequest):
     context = _get_trip_context(trip_id)
     if request.paid_by not in request.participants:
@@ -204,7 +204,7 @@ def create_expense(trip_id: str, request: ExpenseRequest):
     connection = _connection_or_503()
     cursor = connection.cursor(dictionary=True)
     try:
-        user_ids = _resolve_user_ids(cursor, context["trip_id"], request.participants)
+        user_ids = _resolve_user_ids(context, request.participants)
         if request.paid_by not in user_ids:
             raise ValueError("결제자는 해당 여행의 참가자여야 합니다.")
 
@@ -243,14 +243,14 @@ def create_expense(trip_id: str, request: ExpenseRequest):
         connection.close()
 
 
-@app.get("/api/trips/{trip_id}/expenses")
+@app.get("/api/trips/{trip_id}/expenses", dependencies=[Depends(require_demo_access)])
 def get_expenses(trip_id: str):
     context = _get_trip_context(trip_id)
     connection = _connection_or_503()
     cursor = connection.cursor(dictionary=True)
     try:
         cursor.execute(
-            """SELECT e.expense_id, e.expense_category, payer.user_name AS paid_by,
+            """SELECT e.expense_id, e.expense_category, payer.user_name AS paid_by, payer.user_id AS payer_id,
                       e.original_amount, e.expense_currency, e.amount, e.paid_at
                FROM expenses e
                JOIN users payer ON payer.user_id = e.paid_by
@@ -260,8 +260,10 @@ def get_expenses(trip_id: str):
         rows = cursor.fetchall()
         expenses = []
         for row in rows:
+            if row["payer_id"] not in context["user_ids"].values():
+                raise HTTPException(409, "데모 지출 데이터에 다른 계정이 포함되어 있습니다.")
             cursor.execute(
-                """SELECT u.user_name, ep.share_amount
+                """SELECT u.user_id, u.user_name, ep.share_amount
                    FROM expense_participants ep
                    JOIN users u ON u.user_id = ep.user_id
                    WHERE ep.expense_id = %s AND ep.trip_id = %s
@@ -269,6 +271,8 @@ def get_expenses(trip_id: str):
                 (row["expense_id"], context["trip_id"]),
             )
             shares_rows = cursor.fetchall()
+            if any(item["user_id"] not in context["user_ids"].values() for item in shares_rows):
+                raise HTTPException(409, "데모 지출 데이터에 다른 계정이 포함되어 있습니다.")
             participants = [item["user_name"] for item in shares_rows]
             expenses.append({
                 "id": row["expense_id"],

@@ -2,7 +2,14 @@
  * Common transport layer. Do not assume endpoint paths without a backend API contract.
  * Feature owners may import request() after agreeing on API paths and schemas.
  */
-const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+export class ApiError extends Error {
+  constructor(status) {
+    super(`요청을 처리하지 못했습니다. (${status})`);
+    this.status = status;
+  }
+}
 
 export async function request(path, { headers, ...options } = {}) {
   if (!BASE_URL) {
@@ -17,7 +24,7 @@ export async function request(path, { headers, ...options } = {}) {
   });
   if (!response.ok) {
     // Do not expose raw server error bodies in user-facing messages.
-    throw new Error(`요청을 처리하지 못했습니다. (${response.status})`);
+    throw new ApiError(response.status);
   }
   if (response.status === 204) return null;
   return response.json();
