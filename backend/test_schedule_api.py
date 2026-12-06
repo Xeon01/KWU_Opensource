@@ -237,6 +237,28 @@ class ScheduleApiTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_list_my_trips_requires_session_and_never_lists_demo_or_other_trips(self):
+        self.assertEqual(self.client.get("/api/trips").status_code, 401)
+        user_a = self._signup_and_login(self.client, USER_A)
+        client_b = self._new_client()
+        user_b = self._signup_and_login(client_b, USER_B)
+        self.assertEqual(self.client.get("/api/trips").json(), {"trips": []})
+
+        private_a = self._create_trip(user_a["user_id"], "A 여행")
+        shared = self._create_trip(user_b["user_id"], "공동 여행", (user_a["user_id"],))
+        private_b = self._create_trip(user_b["user_id"], "B 여행")
+        demo = self._create_trip(user_a["user_id"], "데모")
+        self.sql("UPDATE trips SET demo_key = 'test-demo' WHERE trip_id = ?", (demo,))
+
+        result = self.client.get("/api/trips")
+        self.assertEqual(result.headers["Cache-Control"], "no-store")
+        self.assertEqual(result.json(), {"trips": [
+            {"trip_id": shared, "trip_name": "공동 여행", "settlement_currency": "KRW"},
+            {"trip_id": private_a, "trip_name": "A 여행", "settlement_currency": "KRW"},
+        ]})
+        self.assertEqual([trip["trip_id"] for trip in client_b.get("/api/trips").json()["trips"]],
+                         [private_b, shared])
+
     def test_categories_endpoint(self):
         res = self.client.get("/api/schedules/categories")
         self.assertEqual(res.status_code, 200)

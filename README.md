@@ -20,7 +20,7 @@
 
 <br>
 
-## 주요 기능
+## 프로젝트 목표
 
 ### 1. 여행, 모임 및 일정 관리
 * 여행 및 모임 생성, 참가자 초대 및 관리
@@ -38,18 +38,16 @@
 
 <br>
 
-## 기술 스택
+## 통합 코드의 기술 스택
 
 | 분야 | 기술스택 | 활용 목적 |
 | :--- | :--- | :--- |
-| **Language** | Python 3 | 프론트엔드 및 백엔드 개발, API 연동 |
-| **Frontend** | React | 웹 UI 개발 |
+| **Language** | JavaScript, Python 3 | 프론트엔드, 백엔드 및 API 연동 |
+| **Frontend** | React, Vite, React Router | 웹 UI 및 화면 이동 |
 | **Backend** | FastAPI | REST API 서버 구현 |
-| **Database** | PostgreSQL | 사용자, 일정, 지출, 정산 데이터 관리 |
-| **Libraries** | Leaflet, OpenStreetMap | 지도 UI 구현 및 데이터 조회 |
-| | FullCalendar | 여행 일정 및 캘린더 연동 |
-| | Chart.js | 지출 통계 및 그래프 시각화 |
-| **DevOps / Tools** | GitHub Actions, pytest, Docker | 자동화 테스트 및 CI/CD 환경 구축 |
+| **Database** | MySQL 8, MySQL Connector/Python | 사용자, 세션, 일정 및 지출 저장 |
+| **외부 API** | Frankfurter | 통화 목록 및 결제일 기준 환율 |
+| **테스트** | Node 테스트 러너, Python unittest | 프론트엔드 및 백엔드 검증 |
 
 <br>
 
@@ -62,10 +60,18 @@
   ⬇️
 [ FastAPI 백엔드 서버 ] 
   ⬇️
-[ PostgreSQL 데이터베이스 ]
+[ MySQL 데이터베이스 ]
 ```
 
 <br>
+
+## 로컬에서 사용할 수 있는 기능
+
+- 이메일 회원가입, 로그인, 세션 복원 및 로그아웃
+- 로그인 사용자가 참가 중인 여행 목록과 해당 여행의 일정 조회·추가·수정·삭제
+- 제주 로컬 데모 일정 및 지출, 결제 통화 선택과 결제일 기준 환산
+
+여행 생성과 참가자 초대, 지도, 실계정 지출, 정산 화면 및 통계 화면은 연결 대기입니다. 실행과 기존 DB 갱신은 [로컬 실행 안내](README-LOCAL-SETUP.md)를 참고하세요.
 
 ## 협업 규칙
 
@@ -92,4 +98,4 @@
 
 이 프로젝트는 **MIT License**를 따릅니다. 누구나 자유롭게 활용, 수정 및 배포할 수 있습니다. 자세한 내용은 `LICENSE` 파일을 참고해 주세요.
 
-* 본 프로젝트는 React, FastAPI, Chart.js, FullCalendar (MIT), Leaflet (BSD 2-Clause), OpenStreetMap (GPL v2) 등의 오픈소스를 활용하여 제작되었습니다.
+* 통합 코드에서 사용하는 외부 라이브러리는 프론트엔드와 백엔드 의존성 파일에서 확인할 수 있습니다.

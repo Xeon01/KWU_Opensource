@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -10,7 +10,12 @@ from database import get_db_connection
 from expense import ExpenseBook
 from expense_service import CurrencyServiceError, register_expense
 from currency_routes import router as currency_router
-from auth_routes import router as auth_router, frontend_origins, require_demo_access
+from auth_routes import (
+    router as auth_router,
+    frontend_origins,
+    require_authenticated_user,
+    require_demo_access,
+)
 from schedule_routes import router as schedule_router
 from trip_context import (
     DEMO_TRIPS,
@@ -18,6 +23,7 @@ from trip_context import (
     TripNotFound,
     TripStorageUnavailable,
     ensure_demo_trip,
+    list_authenticated_trips,
 )
 
 app = FastAPI(
@@ -107,6 +113,17 @@ def health_check():
         return {"status": "ok", "message": "Backend and MySQL are working"}
     finally:
         connection.close()
+
+
+@app.get("/api/trips")
+def list_trips(response: Response, user: dict = Depends(require_authenticated_user)):
+    headers = {"Cache-Control": "no-store"}
+    try:
+        trips = list_authenticated_trips(user["user_id"], get_db_connection)
+    except TripStorageUnavailable:
+        raise HTTPException(503, "내 여행을 조회할 수 없습니다.", headers=headers) from None
+    response.headers.update(headers)
+    return {"trips": trips}
 
 
 @app.post("/api/trips/{trip_id}/expense-book", dependencies=[Depends(require_demo_access)])

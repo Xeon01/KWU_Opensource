@@ -122,6 +122,32 @@ def ensure_demo_trip(alias: str, connect_fn) -> dict:
             connection.close()
 
 
+def list_authenticated_trips(user_id: int, connect_fn) -> list[dict]:
+    """List non-demo trips in which the signed-in user is a participant."""
+    connection = _open_connection(connect_fn)
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT t.trip_id, t.trip_name, t.settlement_currency "
+            "FROM trip_participants AS p JOIN trips AS t ON t.trip_id = p.trip_id "
+            "WHERE p.user_id = %s AND t.demo_key IS NULL "
+            "ORDER BY t.trip_id DESC",
+            (user_id,),
+        )
+        return cursor.fetchall()
+    except Exception as exc:
+        raise TripStorageUnavailable(
+            "내 여행을 조회하지 못했습니다. 잠시 후 다시 시도해 주세요."
+        ) from exc
+    finally:
+        if cursor is not None:
+            with suppress(Exception):
+                cursor.close()
+        with suppress(Exception):
+            connection.close()
+
+
 def resolve_authenticated_trip(trip_id: int, user_id: int, connect_fn) -> dict:
     """Resolve a non-demo trip and verify the authenticated user is a participant."""
     connection = _open_connection(connect_fn)

@@ -12,6 +12,8 @@ import { demoTrips, demoActivity } from '../../data/demo.js';
 import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
 import { formatWon } from '../../utils/format.js';
 import { useDemo } from '../../contexts/DemoContext.jsx';
+import { useAuth } from '../../contexts/AuthContext.jsx';
+import { AccountTrips } from '../trips/MyTripsPage.jsx';
 
 const quickActions = [
   { title: '일정 확인', detail: '함께 계획하는 여정', icon: CalendarDays, tone: 'mint', to: PATHS.schedule(DEMO_TRIP_ID) },
@@ -48,7 +50,7 @@ function TripCard({ trip }) {
         <div className="trip-card__people"><AvatarStack initials={trip.participants} /><span>{trip.count}명이 함께해요</span></div>
         <div className="trip-card__budget"><span>예산 사용</span><strong>{formatWon(trip.spent)} <small>/ {formatWon(trip.budget)}</small></strong></div>
         <div className="progress" role="progressbar" aria-label={`${trip.name} 예산 사용률`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={trip.progress}><span style={{ width: `${trip.progress}%` }} /></div>
-        <Link to={PATHS.trip(trip.id)} className="trip-card__link">여행 자세히 보기 <ArrowUpRight size={17} /></Link>
+        <Link to={trip.id === DEMO_TRIP_ID ? PATHS.schedule(trip.id) : PATHS.trip(trip.id)} className="trip-card__link">{trip.id === DEMO_TRIP_ID ? '일정 보기' : '여행 자세히 보기'} <ArrowUpRight size={17} /></Link>
       </div>
     </Card>
   );
@@ -62,6 +64,8 @@ function ActivityIcon({ type }) {
 
 export default function DashboardPage() {
   const { demoName } = useDemo();
+  const { user } = useAuth();
+  if (user) return <AccountTrips key={user.user_id} user={user} dashboard />;
 
   return (
     <div className="dashboard">
@@ -70,11 +74,11 @@ export default function DashboardPage() {
           eyebrow="YOUR TRAVEL WORKSPACE"
           title={<>반가워요, {demoName || '여행자'}님 <span className="wave-emoji" aria-hidden="true">👋</span></>}
           description="모든 여행의 시작부터 마지막 정산까지, 함께 준비해요."
-          action={<Button to={PATHS.trips} icon={Plus}>새 여행 만들기</Button>}
+          action={<Button to={PATHS.trips} icon={Plus}>데모 여행 보기</Button>}
         />
       </div>
 
-      <div className="demo-banner" role="note"><span className="demo-banner__dot" /><strong>미리보기 화면</strong> 표시된 여행·금액·참가자는 예시 데이터이며, 실제 저장 또는 정산되지 않습니다.</div>
+      <div className="demo-banner" role="note"><span className="demo-banner__dot" /><strong>미리보기 화면</strong> 이 화면의 여행·금액·참가자 요약은 예시입니다. 일정과 지출 페이지는 별도의 로컬 데모 데이터를 사용합니다.</div>
 
       <section className="hero-card" aria-labelledby="hero-title">
         <div className="hero-card__copy">

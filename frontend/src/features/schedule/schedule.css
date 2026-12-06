@@ -1,0 +1,130 @@
+.schedule-page__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+
+.schedule-calendar__month,
+.schedule-agenda__header,
+.schedule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.schedule-calendar__month,
+.schedule-agenda__header {
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+
+.schedule-calendar__month h2,
+.schedule-agenda__header h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.schedule-calendar__days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.2rem;
+  text-align: center;
+}
+
+.schedule-calendar__weekday {
+  padding: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.schedule-calendar__day {
+  display: grid;
+  place-content: center;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  color: inherit;
+  background: var(--surface);
+  font: inherit;
+  cursor: pointer;
+}
+
+.schedule-calendar__day[aria-pressed="true"] {
+  border-color: #227259;
+  background: #e2f5ec;
+}
+
+.schedule-calendar__day small {
+  font-weight: 700;
+}
+
+.schedule-calendar__day:focus-visible {
+  outline: 2px solid #227259;
+  outline-offset: 1px;
+}
+
+.schedule-agenda__list {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.schedule-agenda__list li {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.schedule-agenda__description {
+  white-space: pre-wrap;
+}
+
+.schedule-form fieldset,
+.schedule-form__dates {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.schedule-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.schedule-form__dates {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.schedule-form textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  padding: 0.55rem;
+  font: inherit;
+}
+
+@media (max-width: 767px) {
+  .schedule-page__columns,
+  .schedule-form__dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.schedule-page {
+  display: grid;
+  gap: 1rem;
+}
+
+.schedule-calendar,
+.schedule-agenda,
+.schedule-edit-panel {
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+}
+
+.schedule-calendar__day:disabled {
+  cursor: default;
+}

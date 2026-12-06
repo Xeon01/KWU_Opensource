@@ -15,6 +15,7 @@ import mysql.connector
 import auth_routes
 import auth_service
 import main
+import schedule_service
 
 HERE = Path(__file__).resolve().parent
 ORIGIN = 'http://localhost:5173'
@@ -76,11 +77,18 @@ class MySQLAuthIntegration(unittest.TestCase):
                             cursor.close()
                         execute_script(admin, HERE/'migrations/001_auth.sql', name)
                         execute_script(admin, HERE/'migrations/001_auth.sql', name)
+                        execute_script(admin, HERE/'migrations/002_schedules.sql', name)
+                        execute_script(admin, HERE/'migrations/002_schedules.sql', name)
                     else:
                         execute_script(admin, HERE/'init.sql', name)
                     def connect():
                         return mysql.connector.connect(**params, database=name)
-                    with patch.object(auth_service, 'get_db_connection', side_effect=connect), patch.object(main, 'get_db_connection', side_effect=connect), patch.dict(os.environ, {'NTRIP_COOKIE_SECURE':'0','NTRIP_ENABLE_DEMO':'1','NTRIP_FRONTEND_ORIGINS':ORIGIN}):
+                    with (
+                        patch.object(auth_service, 'get_db_connection', side_effect=connect),
+                        patch.object(main, 'get_db_connection', side_effect=connect),
+                        patch.object(schedule_service, 'get_db_connection', side_effect=connect),
+                        patch.dict(os.environ, {'NTRIP_COOKIE_SECURE':'0','NTRIP_ENABLE_DEMO':'1','NTRIP_FRONTEND_ORIGINS':ORIGIN}),
+                    ):
                         auth_routes._attempts.clear()
                         with TestClient(main.app, base_url='http://localhost:8000', headers={'Origin': ORIGIN}, client=('127.0.0.1', 12345)) as client:
                             payload = {'name':'user1','email':'mysql-test@example.com','password':'mysql-test-passphrase'}
@@ -90,6 +98,25 @@ class MySQLAuthIntegration(unittest.TestCase):
                             account = client.get('/api/auth/me')
                             self.assertEqual(account.status_code, 200)
                             real_id = account.json()['user']['user_id']
+                            with admin.cursor() as cursor:
+                                cursor.execute('INSERT INTO trips (trip_name,trip_user_id) VALUES (%s,%s)',
+                                               ('MySQL 일정 테스트', real_id))
+                                trip_id = cursor.lastrowid
+                                cursor.execute('INSERT INTO trip_participants (trip_id,user_id) VALUES (%s,%s)',
+                                               (trip_id, real_id))
+                            trips = client.get('/api/trips')
+                            self.assertEqual(trips.json(), {'trips': [{
+                                'trip_id': trip_id, 'trip_name': 'MySQL 일정 테스트', 'settlement_currency': 'KRW',
+                            }]})
+                            schedules_url = f'/api/trips/{trip_id}/schedules'
+                            entry = client.post(schedules_url, json={
+                                'title': 'MySQL 일정', 'start_at': '2026-11-15', 'all_day': True,
+                            })
+                            self.assertEqual(entry.status_code, 201, entry.text)
+                            schedule_id = entry.json()['schedule']['id']
+                            calendar = client.get(f'{schedules_url}/calendar?year=2026&month=11')
+                            self.assertEqual(calendar.json()['days']['2026-11-15'][0]['id'], schedule_id)
+                            self.assertEqual(client.delete(f'{schedules_url}/{schedule_id}').status_code, 204)
                             self.assertEqual(client.post('/api/trips/demo-jeju/expense-book',json={'participants':['user1','user2'],'settlement_currency':'KRW'}).status_code,200)
                             exp = client.post('/api/trips/demo-jeju/expenses',json={'description':'test','original_amount':12.34,'expense_currency':'KRW','paid_at':'2026-11-15','paid_by':'user1','participants':['user1','user2']})
                             self.assertEqual(exp.status_code,200,exp.text)

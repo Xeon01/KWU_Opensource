@@ -1,0 +1,12 @@
+.my-trips {
+  display: grid;
+  gap: 1rem;
+}
+
+.my-trips .card {
+  padding: 1rem;
+}
+
+.my-trips .btn + .btn {
+  margin-left: 0.5rem;
+}

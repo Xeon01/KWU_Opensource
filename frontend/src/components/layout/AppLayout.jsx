@@ -66,14 +66,16 @@ export default function AppLayout() {
           <nav className="sidebar__nav" aria-label="워크스페이스">
             {navigation.map((item) => <NavigationLink key={item.href} {...item} onNavigate={() => setMenuOpen(false)} />)}
           </nav>
-          <div className="sidebar__separator" />
-          <div className="sidebar__group-heading">
-            <p className="sidebar__label">여행 메뉴 <span className="sidebar__demo-label">데모</span></p>
-            <Link className="sidebar__small-add" to={PATHS.trips} aria-label="여행 관리 페이지로 이동"><Plus size={16} /></Link>
-          </div>
-          <nav className="sidebar__nav" aria-label="여행 기능">
-            {tripNavigation.map((item) => <NavigationLink key={item.href} {...item} onNavigate={() => setMenuOpen(false)} />)}
-          </nav>
+          {!user && <>
+            <div className="sidebar__separator" />
+            <div className="sidebar__group-heading">
+              <p className="sidebar__label">여행 메뉴 <span className="sidebar__demo-label">데모</span></p>
+              <Link className="sidebar__small-add" to={PATHS.trips} aria-label="여행 관리 페이지로 이동"><Plus size={16} /></Link>
+            </div>
+            <nav className="sidebar__nav" aria-label="여행 기능">
+              {tripNavigation.map((item) => <NavigationLink key={item.href} {...item} onNavigate={() => setMenuOpen(false)} />)}
+            </nav>
+          </>}
           <div className="sidebar__tip">
             <span className="sidebar__tip-icon"><Compass size={20} /></span>
             <strong>여행 준비도 한곳에서</strong>
@@ -82,7 +84,7 @@ export default function AppLayout() {
           </div>
         </div>
         <div className="sidebar__bottom">
-          <div className="sidebar__help"><CircleHelp size={17} /> <span>여행 데이터는 아직 데모입니다</span></div>
+          <div className="sidebar__help"><CircleHelp size={17} /> <span>{user ? '참여 중인 여행은 내 여행에서 확인하세요' : '로컬 데모 체험 중'}</span></div>
           <div className="sidebar__profile">
             <span className="profile-avatar"><UserRound size={19} /></span>
             <span className="sidebar__profile-copy"><strong>{user?.user_name || demoName || '방문자'}</strong><small>{user ? '계정 로그인 중' : demoName ? '데모 체험 중' : '로그인 전'}</small></span>
@@ -101,7 +103,7 @@ export default function AppLayout() {
             <span className="topbar__crumb">내 워크스페이스</span><ChevronRight size={15} className="topbar__chevron" aria-hidden="true" /><span className="topbar__current">N-Trip</span>
           </div>
           <div className="topbar__right">
-            <span className="topbar__demo"><span /> {user ? 'ACCOUNT · DEMO TRIPS' : 'DEMO MODE'}</span>
+            <span className="topbar__demo"><span /> {user ? 'ACCOUNT' : 'DEMO MODE'}</span>
             {!user && !demoName && <Link to={PATHS.login} className="topbar__login">로그인 <ArrowUpRight size={15} /></Link>}
             <span className="topbar__avatar" aria-label={user ? user.user_name : '게스트 사용자'}><UserRound size={20} /></span>
           </div>
@@ -112,8 +114,10 @@ export default function AppLayout() {
       <nav className="mobile-tabs" aria-label="모바일 주요 메뉴">
         <NavLink to={PATHS.dashboard} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><LayoutDashboard size={20} /><span>홈</span></NavLink>
         <NavLink to={PATHS.trips} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Compass size={20} /><span>여행</span></NavLink>
-        <NavLink to={PATHS.expenses(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Receipt size={20} /><span>지출</span></NavLink>
-        <NavLink to={PATHS.settlement(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><ArrowLeftRight size={20} /><span>정산</span></NavLink>
+        {!user && <>
+          <NavLink to={PATHS.expenses(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Receipt size={20} /><span>지출</span></NavLink>
+          <NavLink to={PATHS.settlement(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><ArrowLeftRight size={20} /><span>정산</span></NavLink>
+        </>}
       </nav>
     </div>
   );
