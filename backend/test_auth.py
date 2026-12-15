@@ -300,7 +300,7 @@ class AuthTests(unittest.TestCase):
         with TestClient(main.app, base_url=BASE, client=('192.0.2.1', 1234), headers={'Origin': ORIGIN}) as remote:
             self.assertEqual(remote.get(DEMO+'/expenses').status_code, 403)
         self.assertEqual(self.client.post(DEMO+'/expense-book', json=BOOK, headers={'Origin': 'https://example.invalid'}).status_code, 403)
-        self.assertEqual(self.client.get('/api/trips/123/expenses').status_code, 404)
+        self.assertEqual(self.client.get('/api/trips/123/expenses').status_code, 401)
         with TestClient(main.app, base_url=BASE, client=('127.0.0.1', 12345)) as no_origin:
             self.assertEqual(no_origin.get(DEMO+'/expenses').status_code, 403)
         self.assertEqual(self.sql('SELECT * FROM users'), [])

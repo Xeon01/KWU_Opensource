@@ -1,80 +1,149 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, RefreshCw, Receipt, Plus } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Pencil, Plus, Receipt, RefreshCw, Trash2, UserPlus, UsersRound } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Card from '../../components/ui/Card.jsx';
 import Input from '../../components/ui/Input.jsx';
 import Select from '../../components/ui/Select.jsx';
-import { PATHS } from '../../routes/paths.js';
-import { addExpense, createExpenseBook, getExpenses } from '../../services/expenseService.js';
-
+import { useAuth } from '../../contexts/AuthContext.jsx';
+import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
+import {
+  addExpense,
+  deleteExpense,
+  getExpenses,
+  getTripParticipants,
+  inviteTripParticipant,
+  updateExpense,
+} from '../../services/expenseService.js';
 import { getCurrencies } from '../../services/currencyService.js';
 import { SETTLEMENT_CURRENCY, canSubmitCurrency, currencySelectOptions } from '../../utils/currencyOptions.js';
-
-const DEFAULT_PARTICIPANTS = ['user1', 'user2'];
+import './expenses.css';
 
 function formatMoney(value, currency = 'KRW') {
-  return new Intl.NumberFormat('ko-KR', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 2,
-  }).format(Number(value) || 0);
+  try {
+    return new Intl.NumberFormat('ko-KR', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(Number(value) || 0);
+  } catch {
+    return `${Number(value) || 0} ${currency}`;
+  }
 }
 
-export default function ExpensesPage() {
-  const { tripId } = useParams();
+function inviteErrorText(err) {
+  switch (err?.status) {
+    case 400:
+      return '올바른 이메일 주소를 입력해 주세요.';
+    case 401:
+      return '로그인 상태를 다시 확인해 주세요.';
+    case 403:
+      return '참가자를 초대할 권한이 없습니다.';
+    case 404:
+      return '해당 이메일로 가입된 사용자를 찾을 수 없습니다.';
+    case 409:
+      return '이미 이 여행에 참여 중인 사용자입니다.';
+    default:
+      return '참가자를 추가하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+  }
+}
+
+function expenseApiError(err, fallback) {
+  switch (err?.status) {
+    case 400:
+    case 422:
+      return '입력한 지출 금액, 통화, 결제일 또는 참가자를 확인해 주세요.';
+    case 401:
+      return '로그인 상태를 다시 확인해 주세요.';
+    case 403:
+      return '이 여행 지출에 접근할 권한이 없습니다.';
+    case 404:
+      return '여행이나 지출 내역을 찾지 못했습니다.';
+    case 503:
+      return '환율 또는 데이터베이스 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    default:
+      return fallback;
+  }
+}
+
+function TripExpensesContent({ tripId }) {
+  const [tripMeta, setTripMeta] = useState({ tripName: '', settlementCurrency: SETTLEMENT_CURRENCY, isDemo: tripId === DEMO_TRIP_ID });
+  const [participants, setParticipants] = useState([]);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const [editingId, setEditingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const formPanelRef = useRef(null);
+
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
+
   const [currencyStatus, setCurrencyStatus] = useState('loading');
   const [currencies, setCurrencies] = useState([]);
   const [currencyAttempt, setCurrencyAttempt] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
   const [form, setForm] = useState({
     description: '',
     original_amount: '',
     expense_currency: SETTLEMENT_CURRENCY,
     paid_at: new Date().toISOString().slice(0, 10),
-    paid_by: DEFAULT_PARTICIPANTS[0],
-    participants: DEFAULT_PARTICIPANTS.join(', '),
+    paid_by: '',
   });
+  const [selectedParticipants, setSelectedParticipants] = useState([]);
 
-  const loadExpenses = useCallback(async () => {
-    const result = await getExpenses(tripId);
-    setItems(result.expenses || []);
-  }, [tripId]);
-
-  useEffect(() => {
-    let active = true;
-    async function initialize() {
-      setLoading(true);
-      setError('');
-      try {
-        try {
-          await createExpenseBook(tripId, DEFAULT_PARTICIPANTS, 'KRW');
-        } catch (err) {
-          // Preserve compatibility with earlier backends that returned 409 for an existing book.
-          if (!String(err.message).includes('(409)')) throw err;
-        }
-        const result = await getExpenses(tripId);
-        if (active) setItems(result.expenses || []);
-      } catch (err) {
-        if (active) setError(err.message || '지출 정보를 불러오지 못했습니다.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    initialize();
-    return () => { active = false; };
+  const loadData = useCallback(async (signal) => {
+    const [partRes, expRes] = await Promise.all([
+      getTripParticipants(tripId, { signal }),
+      getExpenses(tripId, { signal }),
+    ]);
+    const memberList = partRes.participants || [];
+    const settlementCurrency = partRes.settlement_currency || expRes.settlement_currency || SETTLEMENT_CURRENCY;
+    setTripMeta({
+      tripName: partRes.trip_name || expRes.trip_name || tripId,
+      settlementCurrency,
+      isDemo: Boolean(partRes.is_demo),
+    });
+    setParticipants(memberList);
+    setItems(expRes.expenses || []);
+    setForm((current) => ({
+      ...current,
+      expense_currency: current.expense_currency || settlementCurrency,
+      paid_by: memberList.some((m) => m.key === current.paid_by)
+        ? current.paid_by
+        : (memberList[0]?.key || ''),
+    }));
+    setSelectedParticipants((current) => {
+      const valid = current.filter((key) => memberList.some((m) => m.key === key));
+      return valid.length > 0 ? valid : memberList.map((m) => m.key);
+    });
   }, [tripId]);
 
   useEffect(() => {
     const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    loadData(controller.signal)
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(expenseApiError(err, '지출 정보를 불러오지 못했습니다.'));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [loadData]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     let active = true;
-    // The upstream request has a 10-second timeout; allow transport overhead.
     const timer = setTimeout(() => controller.abort(), 15000);
     setCurrencyStatus('loading');
     getCurrencies({ signal: controller.signal })
@@ -90,7 +159,10 @@ export default function ExpensesPage() {
     return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [currencyAttempt]);
 
-  const currencyAllowed = canSubmitCurrency(form.expense_currency, currencyStatus, currencies);
+  const settlementCurrency = tripMeta.settlementCurrency || SETTLEMENT_CURRENCY;
+  const currencyAllowed =
+    form.expense_currency === settlementCurrency ||
+    canSubmitCurrency(form.expense_currency, currencyStatus, currencies);
   const currencyOptions = currencySelectOptions(currencyStatus, currencies, form.expense_currency);
 
   function retryCurrencies() {
@@ -103,6 +175,79 @@ export default function ExpensesPage() {
     setForm((current) => ({ ...current, [name]: value }));
   }
 
+  function toggleParticipant(key) {
+    setSelectedParticipants((current) => (
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+    ));
+  }
+
+  function resetExpenseForm(currencyOverride) {
+    setEditingId(null);
+    setForm({
+      description: '',
+      original_amount: '',
+      expense_currency: currencyOverride || settlementCurrency,
+      paid_at: new Date().toISOString().slice(0, 10),
+      paid_by: participants[0]?.key || '',
+    });
+    setSelectedParticipants(participants.map((m) => m.key));
+  }
+
+  function startEdit(item) {
+    setError('');
+    setNotice('');
+    setEditingId(item.id);
+    const payerMatch = participants.find(
+      (m) => m.user_id === item.paid_by_id || m.user_name === item.paid_by,
+    );
+    const splitIds = Array.isArray(item.participant_ids) ? item.participant_ids : [];
+    const splitNames = Array.isArray(item.participants) ? item.participants : [];
+    const matchedKeys = participants
+      .filter((m) => splitIds.includes(m.user_id) || splitNames.includes(m.user_name))
+      .map((m) => m.key);
+    setForm({
+      description: item.description || '',
+      original_amount: String(item.original_amount ?? ''),
+      expense_currency: item.expense_currency || settlementCurrency,
+      paid_at: String(item.paid_at || '').slice(0, 10),
+      paid_by: payerMatch?.key || participants[0]?.key || '',
+    });
+    setSelectedParticipants(matchedKeys.length > 0 ? matchedKeys : participants.map((m) => m.key));
+    formPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function cancelEdit() {
+    setError('');
+    setNotice('');
+    resetExpenseForm();
+  }
+
+  async function handleInvite(event) {
+    event.preventDefault();
+    const cleaned = inviteEmail.trim();
+    setInviteError('');
+    setInviteNotice('');
+    if (!cleaned) {
+      setInviteError('초대할 팀원의 이메일을 입력해 주세요.');
+      return;
+    }
+    setInviting(true);
+    try {
+      const res = await inviteTripParticipant(tripId, cleaned);
+      const added = res.participant;
+      setParticipants((current) => [...current, added]);
+      setSelectedParticipants((current) => (
+        current.includes(added.key) ? current : [...current, added.key]
+      ));
+      setInviteEmail('');
+      setInviteNotice(`${added.user_name}님이 여행 참가자로 추가되었습니다.`);
+    } catch (err) {
+      setInviteError(inviteErrorText(err));
+    } finally {
+      setInviting(false);
+    }
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     if (savingRef.current) return;
@@ -112,53 +257,126 @@ export default function ExpensesPage() {
       setError('지원 여부가 확인된 결제 통화를 선택해 주세요.');
       return;
     }
-    const participants = form.participants.split(',').map((value) => value.trim()).filter(Boolean);
-    if (!participants.length || new Set(participants).size !== participants.length) {
-      setError('분담 참가자 ID를 쉼표로 구분해 중복 없이 입력해 주세요.');
+    if (!form.paid_by) {
+      setError('결제자를 선택해 주세요.');
       return;
     }
-    if (!participants.includes(form.paid_by)) {
-      setError('결제자는 분담 참가자 목록에도 포함되어야 합니다.');
+    if (!selectedParticipants.length) {
+      setError('분담 참가자를 한 명 이상 선택해 주세요.');
       return;
     }
+
     savingRef.current = true;
     setSaving(true);
+    const wasEditingId = editingId;
+    const payload = {
+      description: form.description.trim(),
+      original_amount: Number(form.original_amount),
+      expense_currency: form.expense_currency.trim().toUpperCase(),
+      paid_at: form.paid_at,
+      paid_by: form.paid_by,
+      participants: selectedParticipants,
+    };
     try {
-      await addExpense(tripId, {
-        description: form.description.trim(),
-        original_amount: Number(form.original_amount),
-        expense_currency: form.expense_currency.trim().toUpperCase(),
-        paid_at: form.paid_at,
-        paid_by: form.paid_by.trim(),
-        participants,
-      });
-      setForm((current) => ({ ...current, description: '', original_amount: '' }));
-      setNotice('지출이 등록되었습니다.');
-      // A refresh failure must not be reported as a failed registration.
-      try { await loadExpenses(); }
-      catch { setError('지출은 등록되었지만 목록을 갱신하지 못했습니다. 새로고침 버튼을 눌러 주세요.'); }
+      if (wasEditingId != null) {
+        await updateExpense(tripId, wasEditingId, payload);
+        resetExpenseForm();
+        setNotice('지출 내역이 수정되었습니다.');
+      } else {
+        await addExpense(tripId, payload);
+        setForm((current) => ({ ...current, description: '', original_amount: '' }));
+        setNotice('지출이 등록되었습니다.');
+      }
+      try {
+        await loadData();
+      } catch {
+        setError(wasEditingId != null
+          ? '지출은 수정되었지만 목록을 갱신하지 못했습니다. 새로고침 버튼을 눌러 주세요.'
+          : '지출은 등록되었지만 목록을 갱신하지 못했습니다. 새로고침 버튼을 눌러 주세요.');
+      }
     } catch (err) {
-      setError(err.message || '지출 등록에 실패했습니다.');
+      setError(expenseApiError(err, wasEditingId != null ? '지출 수정에 실패했습니다.' : '지출 등록에 실패했습니다.'));
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   }
 
+  async function handleDelete(item) {
+    if (!window.confirm(`‘${item.description}’ 지출 내역을 삭제할까요?`)) return;
+    setError('');
+    setNotice('');
+    setDeletingId(item.id);
+    try {
+      await deleteExpense(tripId, item.id);
+      if (editingId === item.id) {
+        resetExpenseForm();
+      }
+      setNotice('지출 내역이 삭제되었습니다.');
+      await loadData();
+    } catch (err) {
+      setError(expenseApiError(err, '지출 삭제에 실패했습니다.'));
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return (
     <div className="expense-page">
-      <Link to={PATHS.dashboard} className="feature-page__back"><ArrowLeft size={16} /> 대시보드로 돌아가기</Link>
+      <Link to={PATHS.trips} className="feature-page__back"><ArrowLeft size={16} /> 내 여행으로 돌아가기</Link>
       <PageHeader
         eyebrow="TRIP EXPENSES"
-        title="지출 내역"
-        description={`여행 ID: ${tripId} · 등록한 지출은 MySQL 데이터베이스에 저장됩니다.`}
+        title={tripMeta.tripName ? `${tripMeta.tripName} · 지출 내역` : '지출 내역'}
+        description={`정산 통화: ${settlementCurrency} · 등록한 지출은 MySQL 데이터베이스에 저장됩니다.`}
+        action={
+          <div className="expense-page__top-actions">
+            <Button to={PATHS.settlement(tripId)} icon={ArrowLeftRight}>자동 정산 보기</Button>
+            <Button to={PATHS.schedule(tripId)} variant="secondary">일정 관리</Button>
+          </div>
+        }
       />
 
-      <div className="expense-page__grid">
-        <Card className="expense-panel">
+      <Card as="section" className="expense-participants-card">
+        <div className="expense-participants-card__head">
+          <h2><UsersRound size={18} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />참가자 ({participants.length}명)</h2>
+          <span>{tripMeta.isDemo ? '로컬 데모 참가자 (user1, user2)' : '가입된 이메일로 함께 정산할 친구를 추가하세요.'}</span>
+        </div>
+        <div className="expense-participant-chips">
+          {participants.map((member) => (
+            <span className="expense-participant-chip" key={member.key}>
+              <strong>{member.user_name}</strong>
+              {member.user_email && <small>{member.user_email}</small>}
+            </span>
+          ))}
+        </div>
+        {!tripMeta.isDemo && (
+          <form className="expense-invite-form" onSubmit={handleInvite}>
+            <Input
+              label="이메일로 참가자 초대"
+              name="invite_email"
+              type="email"
+              value={inviteEmail}
+              onChange={(e) => { setInviteEmail(e.target.value); setInviteError(''); }}
+              placeholder="friend@example.com"
+              disabled={inviting}
+            />
+            <Button type="submit" variant="secondary" icon={UserPlus} disabled={inviting}>
+              {inviting ? '추가 중…' : '참가자 추가'}
+            </Button>
+          </form>
+        )}
+        {inviteError && <p className="expense-message expense-message--error" role="alert">{inviteError}</p>}
+        {inviteNotice && <p className="expense-message" role="status">{inviteNotice}</p>}
+      </Card>
+
+      <div className="expense-page__grid" ref={formPanelRef}>
+        <Card className={`expense-panel${editingId != null ? ' expense-panel--editing' : ''}`}>
           <div className="expense-panel__heading">
-            <span className="expense-panel__icon"><Plus size={18} /></span>
-            <div><h2>새 지출 등록</h2><p>결제일 기준 환율로 KRW 정산 금액을 계산합니다.</p></div>
+            <span className="expense-panel__icon">{editingId != null ? <Pencil size={18} /> : <Plus size={18} />}</span>
+            <div>
+              <h2>{editingId != null ? '지출 수정' : '새 지출 등록'}</h2>
+              <p>결제일 기준 환율로 {settlementCurrency} 정산 금액을 다시 계산합니다.</p>
+            </div>
           </div>
           <form className="expense-form" onSubmit={handleSubmit}>
             <Input label="지출 내용" name="description" value={form.description} onChange={updateField} placeholder="예: 호텔 숙박비" maxLength={50} disabled={saving} required />
@@ -167,38 +385,117 @@ export default function ExpensesPage() {
               <div className="currency-picker">
                 <Select label="결제 통화" name="expense_currency" value={form.expense_currency}
                   onChange={updateField} options={currencyOptions} disabled={saving}
-                  error={!currencyAllowed ? '통화를 다시 확인하거나 KRW를 선택해 주세요.' : undefined}
-                  helper="정산 통화: KRW · 결제일 기준 환율 자동 적용" required />
-                {currencyStatus === 'loading' && <p className="currency-picker__status" role="status">지원 통화 목록 조회 중… (KRW는 선택 가능)</p>}
+                  error={!currencyAllowed ? `통화를 다시 확인하거나 ${settlementCurrency}를 선택해 주세요.` : undefined}
+                  helper={`정산 통화: ${settlementCurrency} · 결제일 기준 환율 자동 적용`} required />
+                {currencyStatus === 'loading' && <p className="currency-picker__status" role="status">지원 통화 목록 조회 중… ({settlementCurrency}는 선택 가능)</p>}
                 {currencyStatus === 'error' && <>
-                  <p className="currency-picker__status" role="alert">외화 목록을 불러오지 못했습니다. KRW 지출은 등록할 수 있습니다.</p>
+                  <p className="currency-picker__status" role="alert">외화 목록을 불러오지 못했습니다. {settlementCurrency} 지출은 등록할 수 있습니다.</p>
                   <button className="currency-picker__retry" type="button" onClick={retryCurrencies} disabled={saving}>통화 목록 다시 조회</button>
                 </>}
               </div>
             </div>
             <Input label="결제일" name="paid_at" type="date" value={form.paid_at} onChange={updateField} disabled={saving} required />
-            <div className="expense-form__row">
-              <Input label="결제자 ID" name="paid_by" value={form.paid_by} onChange={updateField} disabled={saving} required />
-              <Input label="분담 참가자 ID (쉼표로 구분)" name="participants" value={form.participants} onChange={updateField} helper="예: user1, user2" disabled={saving} required />
+            <Select
+              label="결제자"
+              name="paid_by"
+              value={form.paid_by}
+              onChange={updateField}
+              options={participants.map((m) => ({
+                value: m.key,
+                label: m.user_email ? `${m.user_name} (${m.user_email})` : m.user_name,
+              }))}
+              disabled={saving || participants.length === 0}
+              required
+            />
+            <div className="expense-split-box">
+              <div className="expense-split-box__head">
+                <span className="expense-split-box__label">분담 참가자 ({selectedParticipants.length}명)</span>
+                <button
+                  type="button"
+                  className="expense-split-box__all"
+                  onClick={() => setSelectedParticipants(participants.map((m) => m.key))}
+                  disabled={saving}
+                >
+                  전체 선택
+                </button>
+              </div>
+              <div className="expense-split-list">
+                {participants.map((m) => {
+                  const checked = selectedParticipants.includes(m.key);
+                  return (
+                    <label
+                      key={m.key}
+                      className={`expense-split-item${checked ? ' expense-split-item--checked' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleParticipant(m.key)}
+                        disabled={saving}
+                      />
+                      <span>{m.user_name}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
-            <p className="expense-form__hint">공유 로컬 데모 여행입니다. 테스트 참가자 ID(user1, user2)만 사용하며, 실제 회원 계정의 여행·지출과는 별개입니다.</p>
-            <Button type="submit" disabled={saving || !currencyAllowed}>{saving ? '등록 중...' : '지출 등록'}</Button>
+            <div className="expense-form__actions">
+              <Button type="submit" disabled={saving || !currencyAllowed || participants.length === 0}>
+                {editingId != null ? (saving ? '수정 중...' : '수정 저장') : (saving ? '등록 중...' : '지출 등록')}
+              </Button>
+              {editingId != null && (
+                <Button variant="secondary" onClick={cancelEdit} disabled={saving}>
+                  수정 취소
+                </Button>
+              )}
+            </div>
           </form>
         </Card>
 
         <Card className="expense-panel">
           <div className="expense-panel__heading">
             <span className="expense-panel__icon"><Receipt size={18} /></span>
-            <div><h2>등록된 지출</h2><p>MySQL에 저장된 지출 목록입니다.</p></div>
-            <button className="expense-refresh" type="button" onClick={() => loadExpenses().catch((err) => setError(err.message))} aria-label="지출 목록 새로고침"><RefreshCw size={17} /></button>
+            <div><h2>등록된 지출 ({items.length}건)</h2><p>MySQL에 저장된 지출 목록입니다.</p></div>
+            <button className="expense-refresh" type="button" onClick={() => loadData().catch((err) => setError(expenseApiError(err, '새로고침에 실패했습니다.')))} aria-label="지출 목록 새로고침"><RefreshCw size={17} /></button>
           </div>
           {loading ? <p className="expense-empty">지출 목록을 불러오는 중입니다.</p> :
             items.length === 0 ? <p className="expense-empty">아직 등록된 지출이 없습니다.</p> :
             <ul className="expense-list">
               {items.map((item) => (
-                <li key={item.id}>
-                  <div><strong>{item.description}</strong><small>{item.paid_by} 결제 · 분담: {(item.participants || []).join(', ')}</small></div>
-                  <strong>{formatMoney(item.amount)}</strong>
+                <li
+                  key={item.id}
+                  className={`expense-list__item${editingId === item.id ? ' expense-list__item--editing' : ''}`}
+                >
+                  <div className="expense-list__info">
+                    <strong>{item.description}</strong>
+                    <small>{item.paid_by} 결제 · {String(item.paid_at).slice(0, 10)} · 분담: {(item.participants || []).join(', ')}</small>
+                  </div>
+                  <div className="expense-list__right">
+                    <div className="expense-list__amounts">
+                      <strong>{formatMoney(item.amount, settlementCurrency)}</strong>
+                      {item.expense_currency !== settlementCurrency && (
+                        <small>{formatMoney(item.original_amount, item.expense_currency)}</small>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="expense-edit-btn"
+                      aria-label={`${item.description} 수정`}
+                      disabled={saving || deletingId === item.id}
+                      onClick={() => startEdit(item)}
+                    >
+                      <Pencil size={15} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="expense-delete-btn"
+                      aria-label={`${item.description} 삭제`}
+                      disabled={saving || deletingId === item.id}
+                      onClick={() => handleDelete(item)}
+                    >
+                      <Trash2 size={15} aria-hidden="true" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>}
@@ -208,4 +505,14 @@ export default function ExpensesPage() {
       {notice && <p className="expense-message" role="status">{notice}</p>}
     </div>
   );
+}
+
+export default function ExpensesPage() {
+  const { tripId } = useParams();
+  const { user } = useAuth();
+  const permitted = user ? /^[1-9][0-9]*$/.test(tripId) : tripId === DEMO_TRIP_ID;
+  if (!permitted) {
+    return <PageHeader title="이 여행 지출을 열 수 없습니다" action={<Button to={PATHS.trips}>내 여행으로</Button>} />;
+  }
+  return <TripExpensesContent key={`${user?.user_id ?? 'demo'}:${tripId}`} tripId={tripId} />;
 }

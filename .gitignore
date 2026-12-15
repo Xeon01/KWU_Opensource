@@ -17,3 +17,7 @@ dist/
 # IDE
 .vscode/
 .idea/
+
+#Report and Presentation
+*.pdf
+*pptx

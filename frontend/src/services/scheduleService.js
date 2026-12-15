@@ -9,6 +9,14 @@ export async function getScheduleCategories({ signal } = {}) {
   return categories;
 }
 
+export async function getTripSchedules(tripId, { signal } = {}) {
+  const data = await request(schedulesPath(tripId), { credentials: 'include', signal });
+  if (!Array.isArray(data?.schedules)) {
+    throw new Error('일정 목록 응답 형식이 올바르지 않습니다.');
+  }
+  return data.schedules;
+}
+
 export function getScheduleCalendar(tripId, { year, month, signal }) {
   const query = new URLSearchParams({ year, month });
   return request(`${schedulesPath(tripId)}/calendar?${query}`, { credentials: 'include', signal });

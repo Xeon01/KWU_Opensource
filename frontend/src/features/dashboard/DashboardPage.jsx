@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowRight, ArrowUpRight, CalendarDays, CircleDollarSign, Compass, CreditCard,
+  ArrowRight, ArrowUpRight, CalendarDays, ChartNoAxesColumn, CircleDollarSign, Compass, CreditCard,
   MapPin, Plus, Receipt, Sparkles, UsersRound, Wallet, ChevronRight, Plane,
   Sun, CheckCircle2, MapPinned,
 } from 'lucide-react';
@@ -10,6 +11,7 @@ import Card from '../../components/ui/Card.jsx';
 import PageHeader from '../../components/ui/PageHeader.jsx';
 import { demoTrips, demoActivity } from '../../data/demo.js';
 import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
+import { getDashboardSummary } from '../../services/tripService.js';
 import { formatWon } from '../../utils/format.js';
 import { useDemo } from '../../contexts/DemoContext.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
@@ -21,6 +23,18 @@ const quickActions = [
   { title: '정산 현황', detail: '간편하게 비용 나누기', icon: CreditCard, tone: 'lavender', to: PATHS.settlement(DEMO_TRIP_ID) },
   { title: '장소 둘러보기', detail: '우리 여행지 한눈에', icon: MapPinned, tone: 'sky', to: PATHS.places(DEMO_TRIP_ID) },
 ];
+
+function formatCurrencyAmount(value, currency = 'KRW') {
+  try {
+    return new Intl.NumberFormat('ko-KR', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(Number(value) || 0);
+  } catch {
+    return `${Number(value) || 0} ${currency}`;
+  }
+}
 
 function AvatarStack({ initials = [] }) {
   return (
@@ -57,15 +71,144 @@ function TripCard({ trip }) {
 }
 
 function ActivityIcon({ type }) {
-  if (type === 'calendar') return <CalendarDays size={19} />;
+  if (type === 'calendar' || type === 'schedule') return <CalendarDays size={19} />;
   if (type === 'users') return <UsersRound size={19} />;
   return <Receipt size={19} />;
+}
+
+function AccountDashboard({ user }) {
+  const [summary, setSummary] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getDashboardSummary({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setSummary(data);
+      })
+      .catch(() => {
+        // AccountTrips below handles surfacing any connectivity/auth alert cleanly.
+      });
+    return () => controller.abort();
+  }, [user.user_id]);
+
+  const primaryTrip = summary?.trips?.[0] ?? null;
+  const spentEntries = Object.entries(summary?.spent_by_currency ?? {});
+  const spentSummaryText = spentEntries.length === 0
+    ? formatWon(0)
+    : spentEntries.map(([code, amt]) => formatCurrencyAmount(amt, code)).join(' + ');
+
+  const accountQuickActions = primaryTrip ? [
+    { title: '일정 확인', detail: primaryTrip.trip_name, icon: CalendarDays, tone: 'mint', to: PATHS.schedule(primaryTrip.trip_id) },
+    { title: '지출 기록', detail: '외화 환율 자동 적용', icon: Wallet, tone: 'peach', to: PATHS.expenses(primaryTrip.trip_id) },
+    { title: '정산 현황', detail: '최소 송금 계산', icon: CreditCard, tone: 'lavender', to: PATHS.settlement(primaryTrip.trip_id) },
+    { title: '장소 · 통계', detail: '날씨 · 차트 보기', icon: ChartNoAxesColumn, tone: 'sky', to: PATHS.statistics(primaryTrip.trip_id) },
+  ] : [];
+
+  return (
+    <div className="dashboard">
+      <AccountTrips key={user.user_id} user={user} dashboard />
+
+      {summary && (
+        <>
+          <section className="stats-grid" aria-label="내 여행 통계 요약">
+            <Card className="stat-card">
+              <div className="stat-card__icon stat-card__icon--mint"><Compass size={23} /></div>
+              <div>
+                <span>참여 중인 여행</span>
+                <strong>{String(summary.trip_count).padStart(2, '0')} <small>개</small></strong>
+                <p>일정 {summary.total_schedule_count}건 등록됨</p>
+              </div>
+            </Card>
+            <Card className="stat-card">
+              <div className="stat-card__icon stat-card__icon--lavender"><UsersRound size={23} /></div>
+              <div>
+                <span>함께하는 인원</span>
+                <strong>{String(summary.total_participants).padStart(2, '0')} <small>명</small></strong>
+                <p>동행자 {summary.companion_count}명 포함</p>
+              </div>
+            </Card>
+            <Card className="stat-card">
+              <div className="stat-card__icon stat-card__icon--peach"><CircleDollarSign size={23} /></div>
+              <div>
+                <span>기록된 여행 경비</span>
+                <strong>{spentSummaryText}</strong>
+                <p>총 지출 {summary.total_expense_count}건</p>
+              </div>
+            </Card>
+          </section>
+
+          {accountQuickActions.length > 0 && (
+            <section className="dashboard-section" aria-labelledby="account-quick-title">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">SHORTCUTS</p>
+                  <h2 id="account-quick-title">빠른 이동 · {primaryTrip.trip_name}</h2>
+                </div>
+              </div>
+              <div className="quick-grid">
+                {accountQuickActions.map(({ title, detail, icon: Icon, tone, to }) => (
+                  <Link to={to} className="quick-card" key={title}>
+                    <span className={`quick-card__icon quick-card__icon--${tone}`}><Icon size={23} strokeWidth={1.8} /></span>
+                    <strong>{title}</strong><small>{detail}</small>
+                    <span className="quick-card__arrow"><ArrowUpRight size={17} /></span>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {summary.recent_activity?.length > 0 && (
+            <section className="dashboard-bottom" aria-label="최근 활동">
+              <Card className="activity-card">
+                <div className="bottom-heading">
+                  <div><p className="eyebrow">RECENT ACTIVITY</p><h2>최근 활동</h2></div>
+                  <span className="bottom-heading__icon"><ChevronRight size={20} /></span>
+                </div>
+                <div className="activity-list">
+                  {summary.recent_activity.map((activity) => (
+                    <Link
+                      to={activity.type === 'schedule' ? PATHS.schedule(activity.trip_id) : PATHS.expenses(activity.trip_id)}
+                      className="activity"
+                      key={activity.id}
+                    >
+                      <span className={`activity__icon activity__icon--${activity.type === 'schedule' ? 'mint' : 'peach'}`}>
+                        <ActivityIcon type={activity.type} />
+                      </span>
+                      <span className="activity__text">
+                        <strong>{activity.title}</strong>
+                        <small>{activity.trip_name} · {activity.actor} · {activity.timestamp.slice(0, 16)}</small>
+                      </span>
+                      <span className="activity__value">
+                        {activity.amount != null
+                          ? formatCurrencyAmount(activity.amount, activity.currency)
+                          : (activity.location_name || '일정')}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </Card>
+              {primaryTrip && (
+                <div className="tip-card">
+                  <span className="tip-card__icon"><Sparkles size={22} /></span>
+                  <span className="tip-card__overline">N-TRIP SETTLEMENT</span>
+                  <h2>정산까지 한 번에 끝내세요</h2>
+                  <p>등록된 지출을 최소 송금 횟수로 자동 계산해 드립니다.</p>
+                  <Link to={PATHS.settlement(primaryTrip.trip_id)}>자동 정산 보기 <ArrowRight size={17} /></Link>
+                  <span className="tip-card__deco" aria-hidden="true">✳</span>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 export default function DashboardPage() {
   const { demoName } = useDemo();
   const { user } = useAuth();
-  if (user) return <AccountTrips key={user.user_id} user={user} dashboard />;
+  if (user) return <AccountDashboard user={user} />;
 
   return (
     <div className="dashboard">
@@ -78,7 +221,7 @@ export default function DashboardPage() {
         />
       </div>
 
-      <div className="demo-banner" role="note"><span className="demo-banner__dot" /><strong>미리보기 화면</strong> 이 화면의 여행·금액·참가자 요약은 예시입니다. 일정과 지출 페이지는 별도의 로컬 데모 데이터를 사용합니다.</div>
+      <div className="demo-banner" role="note"><span className="demo-banner__dot" /><strong>미리보기 화면</strong> 이 화면의 여행·금액·참가자 요약은 예시입니다. 일정·장소·지출·정산·통계 페이지는 데모 DB와 연동되어 동작합니다.</div>
 
       <section className="hero-card" aria-labelledby="hero-title">
         <div className="hero-card__copy">

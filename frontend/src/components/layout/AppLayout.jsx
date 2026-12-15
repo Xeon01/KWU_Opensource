@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate, Link } from 'react-router-do
 import {
   LayoutDashboard, MapPin, CalendarDays, Receipt, ArrowLeftRight,
   ChartNoAxesColumn, Plus, Menu, X, ChevronRight, Compass, LogIn,
-  CircleHelp, UserRound, ArrowUpRight,
+  CircleHelp, UserRound, ArrowUpRight, UsersRound,
 } from 'lucide-react';
 import Brand from './Brand.jsx';
 import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
@@ -12,15 +12,19 @@ import { useAuth } from '../../contexts/AuthContext.jsx';
 
 const navigation = [
   { title: '대시보드', icon: LayoutDashboard, href: PATHS.dashboard, end: true },
-  { title: '내 여행', icon: Compass, href: PATHS.trips },
+  { title: '내 여행', icon: Compass, href: PATHS.trips, end: true },
 ];
-const tripNavigation = [
-  { title: '일정 관리', icon: CalendarDays, href: PATHS.schedule(DEMO_TRIP_ID) },
-  { title: '장소 / 지도', icon: MapPin, href: PATHS.places(DEMO_TRIP_ID) },
-  { title: '지출 내역', icon: Receipt, href: PATHS.expenses(DEMO_TRIP_ID) },
-  { title: '자동 정산', icon: ArrowLeftRight, href: PATHS.settlement(DEMO_TRIP_ID) },
-  { title: '통계 보기', icon: ChartNoAxesColumn, href: PATHS.statistics(DEMO_TRIP_ID) },
-];
+
+function buildTripNavigation(tripId) {
+  return [
+    { title: '여행 상세', icon: UsersRound, href: PATHS.trip(tripId), end: true },
+    { title: '일정 관리', icon: CalendarDays, href: PATHS.schedule(tripId) },
+    { title: '장소 / 지도', icon: MapPin, href: PATHS.places(tripId) },
+    { title: '지출 내역', icon: Receipt, href: PATHS.expenses(tripId) },
+    { title: '자동 정산', icon: ArrowLeftRight, href: PATHS.settlement(tripId) },
+    { title: '통계 보기', icon: ChartNoAxesColumn, href: PATHS.statistics(tripId) },
+  ];
+}
 
 function NavigationLink({ title, icon: Icon, href, end, onNavigate }) {
   return (
@@ -53,6 +57,13 @@ export default function AppLayout() {
   const location = useLocation();
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
 
+  const tripMatch = location.pathname.match(/^\/trips\/([^/]+)/);
+  const routeTripId = tripMatch ? decodeURIComponent(tripMatch[1]) : null;
+  const activeTripId = user
+    ? (routeTripId && /^[1-9][0-9]*$/.test(routeTripId) ? routeTripId : null)
+    : DEMO_TRIP_ID;
+  const tripNavigation = activeTripId ? buildTripNavigation(activeTripId) : [];
+
   return (
     <div className="app-shell">
       {menuOpen && <button className="sidebar-scrim" aria-label="탐색 메뉴 닫기" onClick={() => setMenuOpen(false)} />}
@@ -66,10 +77,12 @@ export default function AppLayout() {
           <nav className="sidebar__nav" aria-label="워크스페이스">
             {navigation.map((item) => <NavigationLink key={item.href} {...item} onNavigate={() => setMenuOpen(false)} />)}
           </nav>
-          {!user && <>
+          {activeTripId && <>
             <div className="sidebar__separator" />
             <div className="sidebar__group-heading">
-              <p className="sidebar__label">여행 메뉴 <span className="sidebar__demo-label">데모</span></p>
+              <p className="sidebar__label">
+                여행 메뉴 {!user && <span className="sidebar__demo-label">데모</span>}
+              </p>
               <Link className="sidebar__small-add" to={PATHS.trips} aria-label="여행 관리 페이지로 이동"><Plus size={16} /></Link>
             </div>
             <nav className="sidebar__nav" aria-label="여행 기능">
@@ -109,14 +122,14 @@ export default function AppLayout() {
           </div>
         </header>
         <main className="app-content" id="main-content">{logoutError && <p role="alert">{logoutError}</p>}<Outlet /></main>
-        <footer className="app-footer"><span>© 2026 N-Trip</span><span>KWU Opensource · 프론트엔드 시연용</span></footer>
+        <footer className="app-footer"><span>© 2026 N-Trip</span><span>KWU Opensource · N-Trip 여행 플래너</span></footer>
       </div>
       <nav className="mobile-tabs" aria-label="모바일 주요 메뉴">
         <NavLink to={PATHS.dashboard} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><LayoutDashboard size={20} /><span>홈</span></NavLink>
         <NavLink to={PATHS.trips} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Compass size={20} /><span>여행</span></NavLink>
-        {!user && <>
-          <NavLink to={PATHS.expenses(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Receipt size={20} /><span>지출</span></NavLink>
-          <NavLink to={PATHS.settlement(DEMO_TRIP_ID)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><ArrowLeftRight size={20} /><span>정산</span></NavLink>
+        {activeTripId && <>
+          <NavLink to={PATHS.expenses(activeTripId)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><Receipt size={20} /><span>지출</span></NavLink>
+          <NavLink to={PATHS.settlement(activeTripId)} className={({ isActive }) => isActive ? 'mobile-tabs__active' : ''}><ArrowLeftRight size={20} /><span>정산</span></NavLink>
         </>}
       </nav>
     </div>

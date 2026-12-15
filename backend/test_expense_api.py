@@ -134,7 +134,12 @@ class ExpenseApiTests(unittest.TestCase):
 
     def test_converted_amount_overflow_returns_400(self):
         with patch("currency.requests.get") as mock_get:
-            mock_get.return_value.json.return_value = {"rates": {"KRW": Decimal("1300")}}
+            mock_get.return_value.json.return_value = {
+                "date": "2026-11-15",
+                "base": "USD",
+                "quote": "KRW",
+                "rate": Decimal("1300"),
+            }
             response = self.client.post(
                 DEMO_EXPENSES,
                 json=self._payload(original_amount=100000000, expense_currency="USD"),
@@ -153,15 +158,20 @@ class ExpenseApiTests(unittest.TestCase):
 
         for valid_date in ("2026/11/15", "2026.11.15", "2026-11-15 14:30:00"):
             with self.subTest(paid_at=valid_date), patch("currency.requests.get") as mock_get:
-                mock_get.return_value.json.return_value = {"rates": {"KRW": Decimal("1300")}}
+                mock_get.return_value.json.return_value = {
+                    "date": "2026-11-15",
+                    "base": "USD",
+                    "quote": "KRW",
+                    "rate": Decimal("1300"),
+                }
                 res = self.client.post(
                     DEMO_EXPENSES,
                     json=self._payload(expense_currency="USD", paid_at=valid_date),
                 )
                 self.assertEqual(res.status_code, 200, res.text)
                 mock_get.assert_called_once_with(
-                    "https://api.frankfurter.dev/v1/2026-11-15",
-                    params={"base": "USD", "symbols": "KRW"},
+                    "https://api.frankfurter.dev/v2/rate/USD/KRW",
+                    params={"date": "2026-11-15"},
                     timeout=10,
                 )
 

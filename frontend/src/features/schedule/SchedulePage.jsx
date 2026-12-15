@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Search, X } from 'lucide-react';
 import { useParams } from 'react-router-dom';
+import LocationPickerMap from '../../components/map/LocationPickerMap.jsx';
+import TripRouteMap from '../../components/map/TripRouteMap.jsx';
 import Button from '../../components/ui/Button.jsx';
 import Card from '../../components/ui/Card.jsx';
 import Input from '../../components/ui/Input.jsx';
@@ -8,19 +10,39 @@ import PageHeader from '../../components/ui/PageHeader.jsx';
 import Select from '../../components/ui/Select.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { DEMO_TRIP_ID, PATHS } from '../../routes/paths.js';
-import { deleteSchedule, getScheduleCalendar, getScheduleCategories, saveSchedule } from '../../services/scheduleService.js';
+import { deleteSchedule, getScheduleCalendar, getScheduleCategories, getTripSchedules, saveSchedule } from '../../services/scheduleService.js';
+import { searchPlaces } from '../../services/weatherService.js';
 import './schedule.css';
 
 const weekdays = ['일', '월', '화', '수', '목', '금', '토'];
 const pad = (value) => String(value).padStart(2, '0');
+const PLACE_SEARCH_LANGS = [
+  { value: 'auto', label: '언어: 자동' },
+  { value: 'ko', label: '한국어' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' },
+  { value: 'zh', label: '中文' },
+  { value: 'fr', label: 'Français' },
+  { value: 'es', label: 'Español' },
+  { value: 'de', label: 'Deutsch' },
+];
 
 function localDateKey(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function emptyDraft(day) {
-  return { title: '', description: '', location_name: '', category: 'general',
-    all_day: false, start_at: `${day}T09:00`, end_at: '' };
+  return {
+    title: '',
+    description: '',
+    location_name: '',
+    latitude: null,
+    longitude: null,
+    category: 'general',
+    all_day: false,
+    start_at: `${day}T09:00`,
+    end_at: '',
+  };
 }
 
 function asDateInput(value, allDay, hour) {
@@ -41,12 +63,72 @@ function scheduleError(error) {
   }
 }
 
-function ScheduleForm({ draft, categories, update, busy, error, onSave, onCancel }) {
+function ScheduleForm({ draft, categories, update, onPickPlace, onPickMap, onClearCoords, busy, error, onSave, onCancel }) {
   const memoId = useId();
+  const [searchLang, setSearchLang] = useState('auto');
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [places, setPlaces] = useState(null);
+  const searchControllerRef = useRef(null);
+
+  useEffect(() => () => searchControllerRef.current?.abort(), []);
+
+  useEffect(() => {
+    setPlaces(null);
+    setSearchError('');
+  }, [draft.id]);
+
   const inputType = draft.all_day ? 'date' : 'datetime-local';
   const range = draft.all_day
     ? { min: '1970-01-01', max: '2100-12-31' }
     : { min: '1970-01-01T00:00', max: '2100-12-31T23:59:59' };
+
+  const hasCoords = Number.isFinite(draft.latitude) && Number.isFinite(draft.longitude);
+
+  async function handleSearchPlace() {
+    const query = draft.location_name.trim();
+    if (!query) {
+      setSearchError('검색할 장소 이름을 먼저 입력해 주세요.');
+      setPlaces(null);
+      return;
+    }
+    searchControllerRef.current?.abort();
+    const controller = new AbortController();
+    searchControllerRef.current = controller;
+    setSearching(true);
+    setSearchError('');
+    try {
+      const results = await searchPlaces(query, { lang: searchLang, signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setPlaces(results);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setSearchError(err.status === 503
+          ? '장소 검색 서비스에 연결할 수 없습니다. 아래 지도를 클릭해 직접 핀을 찍어 보세요.'
+          : '장소를 검색하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+        setPlaces(null);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setSearching(false);
+      }
+    }
+  }
+
+  function selectPlace(place) {
+    onPickPlace(place);
+    setPlaces(null);
+    setSearchError('');
+  }
+
+  function handleLocationKeyDown(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      handleSearchPlace();
+    }
+  }
+
   return (
     <Card as="section" className="schedule-edit-panel">
       <h2>{draft.id ? '일정 수정' : '일정 추가'}</h2>
@@ -56,7 +138,76 @@ function ScheduleForm({ draft, categories, update, busy, error, onSave, onCancel
           <Input label="제목" name="title" value={draft.title} onChange={update} required maxLength={100} />
           <Select label="분류" name="category" value={draft.category} onChange={update}
             options={categories.map(({ code, label }) => ({ value: code, label }))} />
-          <Input label="장소" name="location_name" value={draft.location_name} onChange={update} maxLength={150} />
+          <div className="schedule-location-field">
+            <div className="schedule-location-field__row">
+              <Input
+                label="장소"
+                name="location_name"
+                value={draft.location_name}
+                onChange={update}
+                onKeyDown={handleLocationKeyDown}
+                placeholder="예: 도쿄 디즈니랜드, Tokyo Tower, 渋谷, Paris"
+                maxLength={150}
+              />
+              <Select
+                label="검색 언어"
+                name="place_search_lang"
+                value={searchLang}
+                onChange={(event) => setSearchLang(event.target.value)}
+                options={PLACE_SEARCH_LANGS}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                icon={Search}
+                onClick={handleSearchPlace}
+                disabled={busy || searching}
+              >
+                {searching ? '검색 중…' : '위치 검색'}
+              </Button>
+            </div>
+            <p className="schedule-location-field__helper">한국어·영어·일본어 등 외국어로 전 세계 지역과 명소를 검색할 수 있습니다.</p>
+            {searchError && <p className="schedule-location-field__status" role="alert">{searchError}</p>}
+            {Array.isArray(places) && (
+              places.length === 0 ? (
+                <p className="schedule-location-field__status">검색 결과가 없습니다. 아래 지도에서 위치를 클릭해 핀을 찍어 보세요.</p>
+              ) : (
+                <ul className="schedule-place-results" aria-label="장소 검색 결과">
+                  {places.map((place, index) => (
+                    <li key={`${place.latitude}-${place.longitude}-${index}`}>
+                      <button type="button" onClick={() => selectPlace(place)}>
+                        <strong>{place.name}</strong>
+                        <small>{place.display_name}</small>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+            <div className="schedule-location-field__map">
+              <LocationPickerMap
+                latitude={draft.latitude}
+                longitude={draft.longitude}
+                locationName={draft.location_name}
+                onPick={onPickMap}
+                disabled={busy}
+              />
+              <div className="schedule-location-field__coords">
+                {hasCoords ? (
+                  <>
+                    <span>
+                      <MapPin size={14} aria-hidden="true" /> 위치 핀 설정됨 ({draft.latitude.toFixed(4)}, {draft.longitude.toFixed(4)})
+                    </span>
+                    <button type="button" className="schedule-location-field__clear" onClick={onClearCoords}>
+                      <X size={14} aria-hidden="true" /> 핀 해제
+                    </button>
+                  </>
+                ) : (
+                  <span>장소를 검색하거나 지도를 클릭해 여행 핀을 지정하세요.</span>
+                )}
+              </div>
+            </div>
+          </div>
           <label className="schedule-form__all-day"><input name="all_day" type="checkbox" checked={draft.all_day} onChange={update} /> 종일 일정</label>
           <div className="schedule-form__dates">
             <Input label="시작" name="start_at" type={inputType} {...range} step={draft.all_day ? undefined : 1}
@@ -125,6 +276,9 @@ function TripSchedule({ tripId }) {
   const [revision, setRevision] = useState(0);
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [allSchedules, setAllSchedules] = useState([]);
+  const [mapScope, setMapScope] = useState('all');
+  const [selectedMapScheduleId, setSelectedMapScheduleId] = useState(null);
   const mutation = useRef(false);
 
   useEffect(() => {
@@ -140,6 +294,20 @@ function TripSchedule({ tripId }) {
     });
     return () => controller.abort();
   }, [tripId, monthKey, revision]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getTripSchedules(tripId, { signal: controller.signal })
+      .then((list) => {
+        if (!controller.signal.aborted) {
+          setAllSchedules(list);
+        }
+      })
+      .catch(() => {
+        // Calendar loadError handles surfacing access/connectivity errors cleanly.
+      });
+    return () => controller.abort();
+  }, [tripId, revision]);
 
   const currentData = data?.monthKey === monthKey && data.revision === revision ? data : null;
 
@@ -161,6 +329,8 @@ function TripSchedule({ tripId }) {
       title: schedule.title,
       description: schedule.description ?? '',
       location_name: schedule.location_name ?? '',
+      latitude: schedule.latitude ?? null,
+      longitude: schedule.longitude ?? null,
       category: schedule.category,
       all_day: schedule.all_day,
       start_at: asDateInput(schedule.start_at, schedule.all_day, '09'),
@@ -176,6 +346,36 @@ function TripSchedule({ tripId }) {
       end_at: asDateInput(previous.end_at, checked, '10'),
     } : { ...previous, [name]: value });
     setChangeError('');
+  }
+
+  function pickPlace(place) {
+    setDraft((previous) => ({
+      ...previous,
+      location_name: place.name.slice(0, 150),
+      latitude: place.latitude,
+      longitude: place.longitude,
+    }));
+    setChangeError('');
+  }
+
+  function pickMapCoords({ latitude, longitude }) {
+    setDraft((previous) => ({
+      ...previous,
+      latitude,
+      longitude,
+      location_name: previous.location_name.trim()
+        ? previous.location_name
+        : `선택한 위치 (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`,
+    }));
+    setChangeError('');
+  }
+
+  function clearCoords() {
+    setDraft((previous) => ({
+      ...previous,
+      latitude: null,
+      longitude: null,
+    }));
   }
 
   async function changeSchedule(operation, afterSuccess) {
@@ -206,6 +406,9 @@ function TripSchedule({ tripId }) {
     changeSchedule(() => saveSchedule(tripId, id, {
       ...values,
       title: values.title.trim(),
+      location_name: values.location_name.trim() || null,
+      latitude: values.latitude ?? null,
+      longitude: values.longitude ?? null,
       end_at: values.end_at || null,
     }), () => {
       setMonthKey(values.start_at.slice(0, 7));
@@ -222,6 +425,10 @@ function TripSchedule({ tripId }) {
 
   const daySchedules = currentData?.calendar.days[selectedDay] ?? [];
   const categories = currentData?.categories ?? data?.categories ?? [];
+  const hasCoords = (item) => Number.isFinite(item.latitude) && Number.isFinite(item.longitude);
+  const allPinnedCount = allSchedules.filter(hasCoords).length;
+  const dayPinnedCount = daySchedules.filter(hasCoords).length;
+  const mapSchedules = mapScope === 'day' ? daySchedules : allSchedules;
 
   return (
     <div className="feature-page schedule-page">
@@ -245,7 +452,21 @@ function TripSchedule({ tripId }) {
                 <li key={schedule.id}>
                   <h3>{schedule.title}</h3>
                   <p>{schedule.all_day ? '종일' : `${schedule.start_at.replace('T', ' ').slice(0, 16)} ~ ${schedule.end_at.replace('T', ' ').slice(0, 16)}`}</p>
-                  {schedule.location_name && <p>{schedule.location_name}</p>}
+                  {schedule.location_name && (
+                    <p className="schedule-agenda__location">
+                      <MapPin size={14} aria-hidden="true" />
+                      <span>{schedule.location_name}</span>
+                      {Number.isFinite(schedule.latitude) && Number.isFinite(schedule.longitude) && (
+                        <button
+                          type="button"
+                          className="schedule-agenda__pin-badge"
+                          onClick={() => setSelectedMapScheduleId(schedule.id)}
+                        >
+                          지도 핀
+                        </button>
+                      )}
+                    </p>
+                  )}
                   {schedule.description && <p className="schedule-agenda__description">{schedule.description}</p>}
                   <div className="schedule-actions">
                     <Button size="sm" variant="secondary" disabled={busy || Boolean(draft)} onClick={() => showDraft(schedule)}>수정</Button>
@@ -257,8 +478,50 @@ function TripSchedule({ tripId }) {
           )}
         </Card>
       </div>
-      {draft && <ScheduleForm draft={draft} categories={categories} update={updateDraft} busy={busy} error={changeError}
-        onSave={submit} onCancel={() => { setDraft(null); setChangeError(''); }} />}
+      {draft && (
+        <ScheduleForm
+          draft={draft}
+          categories={categories}
+          update={updateDraft}
+          onPickPlace={pickPlace}
+          onPickMap={pickMapCoords}
+          onClearCoords={clearCoords}
+          busy={busy}
+          error={changeError}
+          onSave={submit}
+          onCancel={() => { setDraft(null); setChangeError(''); }}
+        />
+      )}
+      <Card as="section" className="schedule-map-panel">
+        <div className="schedule-map-panel__header">
+          <div>
+            <h2>일정 지도 · 날씨</h2>
+            <p>핀에 마우스를 올리거나 클릭하면 위치 이름과 날씨를 확인할 수 있습니다.</p>
+          </div>
+          <div className="schedule-map-panel__tabs">
+            <Button
+              size="sm"
+              variant={mapScope === 'all' ? 'primary' : 'secondary'}
+              onClick={() => setMapScope('all')}
+            >
+              전체 일정 ({allPinnedCount})
+            </Button>
+            <Button
+              size="sm"
+              variant={mapScope === 'day' ? 'primary' : 'secondary'}
+              onClick={() => setMapScope('day')}
+            >
+              {selectedDay} ({dayPinnedCount})
+            </Button>
+          </div>
+        </div>
+        <TripRouteMap
+          schedules={mapSchedules}
+          tripName="여행 일정"
+          selectedScheduleId={selectedMapScheduleId}
+          onSelectSchedule={setSelectedMapScheduleId}
+        />
+      </Card>
     </div>
   );
 }
