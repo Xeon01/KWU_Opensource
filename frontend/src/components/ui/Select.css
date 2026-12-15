@@ -1,0 +1,27 @@
+.field__control.field__control--select select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px solid #e0eae3;
+  border-radius: 12px;
+  background: #fff;
+  color: #243e33;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.field__control.field__control--select select:focus-visible {
+  outline: 2px solid #087f73;
+  outline-offset: 2px;
+}
+.field__control.field__control--select.field__control--error select { border-color: #b42318; }
+.field__control.field__control--select select:disabled { cursor: not-allowed; opacity: .75; }
+.expense-form .currency-picker { min-width: 0; }
+.expense-form .currency-picker__status { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: #526b5e; }
+.expense-form .currency-picker__retry { margin-top: 6px; padding: 4px 0; min-height: 32px; border: 0; background: transparent; color: #086e64; font-weight: 700; text-decoration: underline; }
+.expense-form .currency-picker__retry:focus-visible { outline: 2px solid #087f73; outline-offset: 2px; }
+@media (max-width: 560px) {
+  .field__control.field__control--select select { font-size: 16px; }
+}
