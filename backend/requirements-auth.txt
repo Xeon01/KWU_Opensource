@@ -1,0 +1,2 @@
+# Install after the existing backend requirements.txt.
+argon2-cffi==25.1.0
