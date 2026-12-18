@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   expense_id INT NOT NULL AUTO_INCREMENT,
   trip_id INT NOT NULL,
   expense_category VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  category VARCHAR(30) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'other',
   paid_by INT NOT NULL,
   original_amount DECIMAL(15,4) NOT NULL,
   expense_currency CHAR(3) COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -183,6 +184,15 @@ PREPARE ntrip_stmt FROM @ddl;
 EXECUTE ntrip_stmt;
 DEALLOCATE PREPARE ntrip_stmt;
 
+-- Add a separate classification without overwriting existing expense descriptions.
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'expenses' AND COLUMN_NAME = 'category'),
+  'SELECT ''expenses.category already exists'' AS migration_note',
+  'ALTER TABLE expenses ADD COLUMN category VARCHAR(30) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''other'' AFTER expense_category');
+PREPARE ntrip_stmt FROM @ddl;
+EXECUTE ntrip_stmt;
+DEALLOCATE PREPARE ntrip_stmt;
+
 -- Delete only explicitly tagged demo trips and their dependent records.
 START TRANSACTION;
 DELETE FROM expense_participants WHERE trip_id IN (SELECT trip_id FROM trips WHERE demo_key IS NOT NULL);
@@ -245,6 +255,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   expense_id INT NOT NULL AUTO_INCREMENT,
   trip_id INT NOT NULL,
   expense_category VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  category VARCHAR(30) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'other',
   paid_by INT NOT NULL,
   original_amount DECIMAL(15,4) NOT NULL,
   expense_currency CHAR(3) COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -327,5 +338,14 @@ CREATE TABLE IF NOT EXISTS demo_workspace_members (
   KEY ix_demo_workspace (workspace_id),
   FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Add a separate classification without overwriting existing expense descriptions.
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'expenses' AND COLUMN_NAME = 'category'),
+  'SELECT ''expenses.category already exists'' AS migration_note',
+  'ALTER TABLE expenses ADD COLUMN category VARCHAR(30) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''other'' AFTER expense_category');
+PREPARE ntrip_stmt FROM @ddl;
+EXECUTE ntrip_stmt;
+DEALLOCATE PREPARE ntrip_stmt;
 
 USE n_trip;

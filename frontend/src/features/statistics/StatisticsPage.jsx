@@ -9,6 +9,7 @@ import { useAuth } from '../../contexts/AuthContext.jsx';
 import { PATHS } from '../../routes/paths.js';
 import { getExpenses, getSettlement } from '../../services/expenseService.js';
 import { getScheduleCategories, getTripSchedules } from '../../services/scheduleService.js';
+import { summarizeExpenseCategories } from '../../utils/expenseCategories.js';
 import './statistics.css';
 
 const SLICE_COLORS = ['#087f73', '#3b82f6', '#f97316', '#8b5cf6', '#ec4899', '#64748b'];
@@ -84,20 +85,12 @@ function TripStatisticsContent({ tripId }) {
   const totalAmount = expenses.reduce((sum,item) => sum + (Number(item.amount) || 0), 0);
   const avgPerPerson = people.length > 0 ? totalAmount / people.length : 0;
 
-  // 1. Expenses grouped by description (top 5 + 기타)
-  const byItemMap = new Map();
-  for (const item of expenses) {
-    const label = String(item.description || '기타').trim() || '기타';
-    byItemMap.set(label, (byItemMap.get(label) || 0) + (Number(item.amount) || 0));
-  }
-  const sortedItems = [...byItemMap.entries()].sort((a, b) => b[1] - a[1]);
-  const topItems = sortedItems.slice(0, 5);
-  const otherTotal = sortedItems.slice(5).reduce((sum, [, val]) => sum + val, 0);
-  if (otherTotal > 0) topItems.push(['기타 항목', otherTotal]);
+  // 1. Expenses grouped by the selected category (all six categories).
+  const sortedItems = summarizeExpenseCategories(expenses);
 
   const donutStops = [];
   let cursorPct = 0;
-  const itemSlices = topItems.map(([label, amount], idx) => {
+  const itemSlices = sortedItems.map(([label, amount], idx) => {
     const pct = totalAmount > 0 ? (amount / totalAmount) * 100 : 0;
     const color = SLICE_COLORS[idx % SLICE_COLORS.length];
     const start = cursorPct;
@@ -200,7 +193,7 @@ function TripStatisticsContent({ tripId }) {
               <strong>{expenses.length}건 / {schedules.length}건</strong>
             </Card>
             <Card className="stats-kpi">
-              <span>최다 지출 항목</span>
+              <span>최다 지출 카테고리</span>
               <strong>{topExpenseLabel}</strong>
             </Card>
           </section>
@@ -208,11 +201,11 @@ function TripStatisticsContent({ tripId }) {
           <div className="stats-charts-grid">
             <Card as="section" className="stats-panel">
               <div className="stats-panel__head">
-                <h2>항목별 지출 비중</h2>
-                <p>지출 내역별 비중과 금액입니다.</p>
+                <h2>카테고리별 지출 비중</h2>
+                <p>카테고리별 정산 통화 금액과 비중입니다.</p>
               </div>
               {itemSlices.length === 0 ? (
-                <EmptyState title="지출 내역이 없습니다" description="지출을 등록하면 항목별 차트가 표시됩니다." action="지출 등록하기" to={PATHS.expenses(tripId)} />
+                <EmptyState title="지출 내역이 없습니다" description="지출을 등록하면 카테고리별 차트가 표시됩니다." action="지출 등록하기" to={PATHS.expenses(tripId)} />
               ) : (
                 <div className="stats-donut-layout">
                   <div className="stats-donut" style={{ background: donutGradient }} aria-hidden="true">

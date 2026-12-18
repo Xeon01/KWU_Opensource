@@ -1,6 +1,7 @@
 import os
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Depends, Path, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -84,6 +85,7 @@ class TripCreateRequest(BaseModel):
 
 class ExpenseRequest(BaseModel):
     description: str = Field(min_length=1, max_length=50)
+    category: Literal["food", "transport", "lodging", "shopping", "sightseeing", "other"] = "other"
     original_amount: Decimal = Field(gt=0, max_digits=15, decimal_places=4, allow_inf_nan=False)
     expense_currency: str = Field(min_length=3, max_length=3)
     paid_at: str
@@ -517,14 +519,15 @@ def create_expense(trip_id: str, request: ExpenseRequest, http_request: Request,
     connection = _connection_or_503()
     cursor = connection.cursor(dictionary=True)
     try:
-        # 현재 DB 스키마에는 description 컬럼이 없어 expense_category에 화면의 지출 내용을 저장한다.
+        # 기존 expense_category는 지출 내용으로 유지하고 category에 실제 분류를 저장한다.
         cursor.execute(
             """INSERT INTO expenses
-               (trip_id, expense_category, paid_by, original_amount, expense_currency, amount, paid_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+               (trip_id, expense_category, category, paid_by, original_amount, expense_currency, amount, paid_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 context["trip_id"],
                 request.description.strip(),
+                request.category,
                 context["user_id_by_key"][paid_by_key],
                 request.original_amount,
                 request.expense_currency.strip().upper(),
@@ -542,6 +545,7 @@ def create_expense(trip_id: str, request: ExpenseRequest, http_request: Request,
                 (expense_id, context["trip_id"], user_ids[participant_key], _to_decimal(share_amount)),
             )
         connection.commit()
+        result["category"] = request.category
         _enrich_expense_result(context, result, expense_id, paid_by_key, participant_keys, user_ids)
         response.headers.update(headers)
         return {
@@ -589,6 +593,7 @@ def update_expense_route(
         cursor.execute(
             """UPDATE expenses
                SET expense_category = %s,
+                   category = %s,
                    paid_by = %s,
                    original_amount = %s,
                    expense_currency = %s,
@@ -597,6 +602,7 @@ def update_expense_route(
                WHERE expense_id = %s AND trip_id = %s""",
             (
                 request.description.strip(),
+                request.category,
                 context["user_id_by_key"][paid_by_key],
                 request.original_amount,
                 request.expense_currency.strip().upper(),
@@ -618,6 +624,7 @@ def update_expense_route(
                 (expense_id, context["trip_id"], user_ids[participant_key], _to_decimal(share_amount)),
             )
         connection.commit()
+        result["category"] = request.category
         _enrich_expense_result(context, result, expense_id, paid_by_key, participant_keys, user_ids)
         response.headers.update(headers)
         return {
@@ -648,7 +655,7 @@ def get_expenses(trip_id: str, request: Request, response: Response):
     cursor = connection.cursor(dictionary=True)
     try:
         cursor.execute(
-            """SELECT e.expense_id, e.expense_category, payer.user_name AS paid_by, payer.user_id AS payer_id,
+            """SELECT e.expense_id, e.expense_category, e.category, payer.user_name AS paid_by, payer.user_id AS payer_id,
                       e.original_amount, e.expense_currency, e.amount, e.paid_at
                FROM expenses e
                JOIN users payer ON payer.user_id = e.paid_by
@@ -672,6 +679,7 @@ def get_expenses(trip_id: str, request: Request, response: Response):
             expenses.append({
                 "id": row["expense_id"],
                 "description": row["expense_category"],
+                "category": row["category"],
                 "paid_by": row["paid_by"],
                 "paid_by_id": row["payer_id"],
                 "participants": participants,

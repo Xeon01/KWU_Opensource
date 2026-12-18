@@ -18,6 +18,7 @@ import {
 } from '../../services/expenseService.js';
 import { getCurrencies } from '../../services/currencyService.js';
 import { SETTLEMENT_CURRENCY, canSubmitCurrency, currencySelectOptions } from '../../utils/currencyOptions.js';
+import { EXPENSE_CATEGORIES, expenseCategoryLabel } from '../../utils/expenseCategories.js';
 import './expenses.css';
 
 function formatMoney(value, currency = 'KRW') {
@@ -53,7 +54,7 @@ function expenseApiError(err, fallback) {
   switch (err?.status) {
     case 400:
     case 422:
-      return '입력한 지출 금액, 통화, 결제일 또는 참가자를 확인해 주세요.';
+      return '입력한 지출 카테고리, 금액, 통화, 결제일 또는 참가자를 확인해 주세요.';
     case 401:
       return '로그인 상태를 다시 확인해 주세요.';
     case 403:
@@ -92,6 +93,7 @@ function TripExpensesContent({ tripId }) {
 
   const [form, setForm] = useState({
     description: '',
+    category: '',
     original_amount: '',
     expense_currency: SETTLEMENT_CURRENCY,
     paid_at: new Date().toISOString().slice(0, 10),
@@ -186,6 +188,7 @@ function TripExpensesContent({ tripId }) {
     setEditingId(null);
     setForm({
       description: '',
+      category: '',
       original_amount: '',
       expense_currency: currencyOverride || settlementCurrency,
       paid_at: new Date().toISOString().slice(0, 10),
@@ -213,6 +216,7 @@ function TripExpensesContent({ tripId }) {
       .map((m) => m.key);
     setForm({
       description: item.description || '',
+      category: EXPENSE_CATEGORIES.some(c => c.value === item.category) ? item.category : 'other',
       original_amount: String(item.original_amount ?? ''),
       expense_currency: item.expense_currency || settlementCurrency,
       paid_at: String(item.paid_at || '').slice(0, 10),
@@ -258,6 +262,10 @@ function TripExpensesContent({ tripId }) {
       setError('지원 여부가 확인된 결제 통화를 선택해 주세요.');
       return;
     }
+    if (!EXPENSE_CATEGORIES.some(c => c.value === form.category)) {
+      setError('지출 카테고리를 선택해 주세요.');
+      return;
+    }
     if (!form.paid_by) {
       setError('결제자를 선택해 주세요.');
       return;
@@ -272,6 +280,7 @@ function TripExpensesContent({ tripId }) {
     const wasEditingId = editingId;
     const payload = {
       description: form.description.trim(),
+      category: form.category,
       original_amount: Number(form.original_amount),
       expense_currency: form.expense_currency.trim().toUpperCase(),
       paid_at: form.paid_at,
@@ -285,7 +294,7 @@ function TripExpensesContent({ tripId }) {
         setNotice('지출 내역이 수정되었습니다.');
       } else {
         await addExpense(tripId, payload);
-        setForm((current) => ({ ...current, description: '', original_amount: '' }));
+        setForm((current) => ({ ...current, description: '', category: '', original_amount: '' }));
         setNotice('지출이 등록되었습니다.');
       }
       try {
@@ -381,6 +390,9 @@ function TripExpensesContent({ tripId }) {
           </div>
           <form className="expense-form" onSubmit={handleSubmit}>
             <Input label="지출 내용" name="description" value={form.description} onChange={updateField} placeholder="예: 호텔 숙박비" maxLength={50} disabled={saving} required />
+            <Select label="지출 카테고리" name="category" value={form.category}
+              onChange={updateField} options={[{ value: '', label: '카테고리 선택', disabled: true }, ...EXPENSE_CATEGORIES]}
+              disabled={saving} required />
             <div className="expense-form__row">
               <Input label="결제 금액" name="original_amount" type="number" min="0.0001" step="0.0001" value={form.original_amount} onChange={updateField} placeholder="예: 100" disabled={saving} required />
               <div className="currency-picker">
@@ -469,7 +481,7 @@ function TripExpensesContent({ tripId }) {
                 >
                   <div className="expense-list__info">
                     <strong>{item.description}</strong>
-                    <small>{item.paid_by} 결제 · {String(item.paid_at).slice(0, 10)} · 분담: {(item.participants || []).join(', ')}</small>
+                    <small>{expenseCategoryLabel(item.category)} · {item.paid_by} 결제 · {String(item.paid_at).slice(0, 10)} · 분담: {(item.participants || []).join(', ')}</small>
                   </div>
                   <div className="expense-list__right">
                     <div className="expense-list__amounts">
